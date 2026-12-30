@@ -196,10 +196,31 @@ pub fn page_theme(mut u: Ui, _d: Data, p: Page) needs { Canvas } {
     let at: u64 = preset(u.theme.s("preset"))
     let own: bool = false
     for s in SLOTS { if u.theme.has(s) { own = true } }
+    let i_: u64 = if l.dark { 0 } else { 1 }
+    let you: bool = from_wall(u.theme, u.wall)
+    if u.wall.on {
+        let y: f32 = u.y
+        let me: u64 = key("th.wall")
+        if u.tap(me, u.x, y, u.wide, 72.0) {
+            for s in SLOTS { u.theme.set(s, json_nil()) }
+            u.themed("preset", json_say("material"))
+        }
+        let on: bool = you && !own
+        Canvas.rect(u.x, y, u.wide, 72.0, 18.0, l.card)
+        if on { Canvas.frame(u.x, y, u.wide, 72.0, 18.0, 2.0, l.main) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(u.x, y, u.wide, 72.0, 18.0, faint(l.ink, 0.07 * g)) }
+        Canvas.rect(u.x + 16.0, y + 20.0, 54.0, 32.0, 16.0, u.wall.bg[i_])
+        Canvas.frame(u.x + 16.0, y + 20.0, 54.0, 32.0, 16.0, 1.0, l.edge)
+        Canvas.rect(u.x + 23.0, y + 27.0, 18.0, 18.0, 9.0, u.wall.main[i_])
+        Canvas.rect(u.x + 45.0, y + 27.0, 18.0, 18.0, 9.0, u.wall.frost[i_])
+        let _ = u.line("Material You", u.x + 84.0, y + 26.0, u.wide - 100.0, 15.0, SEMI, if on { l.main } else { l.ink })
+        let _ = u.line("Colours from your wallpaper", u.x + 84.0, y + 47.0, u.wide - 100.0, 13.0, REG, l.dim)
+        u.y = y + 80.0
+    }
     let n: u64 = 4
     let w: f32 = (u.wide - 8.0 * (n - 1).to_f32()) / n.to_f32()
     let y0: f32 = u.y
-    let i_: u64 = if l.dark { 0 } else { 1 }
     for i in 0..PRESETS.len() {
         let x: f32 = u.x + (i % n).to_f32() * (w + 8.0)
         let y: f32 = y0 + (i / n).to_f32() * 86.0
@@ -208,7 +229,7 @@ pub fn page_theme(mut u: Ui, _d: Data, p: Page) needs { Canvas } {
             for s in SLOTS { u.theme.set(s, json_nil()) }
             u.themed("preset", json_say(PRESETS[i].id))
         }
-        let on: bool = i == at && !own
+        let on: bool = i == at && !own && !you
         Canvas.rect(x, y, w, 80.0, 18.0, l.card)
         if on { Canvas.frame(x, y, w, 80.0, 18.0, 2.0, l.main) }
         let g: f32 = u.glow(me)
@@ -225,7 +246,7 @@ pub fn page_theme(mut u: Ui, _d: Data, p: Page) needs { Canvas } {
     for i in 0..7u64 {
         let y: f32 = u.y
         let set: bool = u.theme.has(SLOTS[i])
-        if u.row(key_s("th.c", SLOTS[i]), Row { title: SLOT_WORDS[i].clone(), trail: if set { u.theme.o(SLOTS[i]) } else { "From the preset" } }, i, 7) { u.set("th.hex", color_hex(slot_color(l, SLOTS[i]))); u.sheet("colour", SLOTS[i]) }
+        if u.row(key_s("th.c", SLOTS[i]), Row { title: SLOT_WORDS[i].clone(), trail: if set { u.theme.o(SLOTS[i]) } else if SLOTS[i] == "note" { "Standard" } else if you { "From the wallpaper" } else { "From the preset" } }, i, 7) { u.set("th.hex", color_hex(slot_color(l, SLOTS[i]))); u.sheet("colour", SLOTS[i]) }
         let _ = y
     }
 
@@ -296,7 +317,7 @@ pub fn sheet_colour(mut u: Ui, slot: str) needs { Canvas } {
     u.gap(4.0)
     u.field("th.hex", "", "#BFD7FF", 1)
     u.gap(10.0)
-    if u.theme.has(slot) { if u.button(key("th.clear"), "Use the preset's colour", .None, u.x, u.y, u.wide, 44.0, GREY, false) { u.theme.set(slot, json_nil()); u.acts.push(.Keep); u.acts.push(.Shut) }; u.gap(44.0) }
+    if u.theme.has(slot) { if u.button(key("th.clear"), if slot == "note" { "Use the standard colour" } else if from_wall(u.theme, u.wall) { "Use the wallpaper's colour" } else { "Use the preset's colour" }, .None, u.x, u.y, u.wide, 44.0, GREY, false) { u.theme.set(slot, json_nil()); u.acts.push(.Keep); u.acts.push(.Shut) }; u.gap(44.0) }
     if u.finish("Use this colour", FILLED, c != 0, false) { u.themed(slot, json_say(color_hex(c))); u.acts.push(.Shut) }
 }
 

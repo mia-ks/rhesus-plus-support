@@ -109,8 +109,15 @@ pub fn u64_of(s: str) -> u64 { try { std.num.parse_u64(s)? } catch { _ => 0 } }
 /// After a fault: says so, and carries on where the app opens.
 pub fn App.broke(mut a: App) { a.tell("Something broke and the screen was started again.", true) }
 
+/// The wallpaper's colours, as the phone has them now.
+pub fn App.walled(mut a: App, w: Wall) {
+    let o: Wall = a.ui.wall
+    if w.on == o.on && w.main[0] == o.main[0] && w.main[1] == o.main[1] && w.frost[0] == o.frost[0] && w.bg[1] == o.bg[1] && w.dim[0] == o.dim[0] { return }
+    a.ui.wall = w
+    a.relook()
+}
 pub fn App.relook(mut a: App) {
-    a.ui.look = look_of(a.ui.theme, a.ui.night)
+    a.ui.look = look_of(a.ui.theme, a.ui.night, a.ui.wall)
     a.ui.blocks.clear()
     a.out.push(.Bars(!a.ui.look.dark))
     a.dirty = true

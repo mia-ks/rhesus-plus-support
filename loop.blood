@@ -176,10 +176,28 @@ priv fn Shell.measure(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
     let dpi: f64 = j_read(s.env, c, c"densityDpi").to_f64()
     let dark: bool = (j_read(s.env, c, c"uiMode") / 16) % 4 == 2
     let _ = j_threw(s.env)
+    a.walled(s.wall())
     if dpi >= 80.0 && dpi <= 2000.0 { s.scale = dpi / 160.0 }
     // What was said about the bars before this was in another scale.
     s.take_insets(mut a, live(s.h, L_INSETS), live(s.h, L_IME))
     if s.window != 0 { a.sized(Droid.size(k.width, s.window).to_f64() / s.scale, Droid.size(k.height, s.window).to_f64() / s.scale, s.scale, dark) }
+}
+
+/// The colours Android made from the wallpaper. They're there from Android 12 on.
+priv fn Shell.wall(s: Shell) -> Wall needs { All, std.Unsafe } {
+    if s.h.sdk < 31 { return no_wall() }
+    let res: u64 = j_get(s.env, s.h.me, c"getResources", c"()Landroid/content/res/Resources;", [0])
+    let (kind, from) = (j_text(s.env, "color"), j_text(s.env, "android"))
+    let c: Vec<u32> = []
+    for n in SHADES {
+        let name: u64 = j_text(s.env, n)
+        let id: i32 = j_num(s.env, res, c"getIdentifier", c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", [name, kind, from])
+        j_drop(s.env, name)
+        c.push(if id == 0 { 0 } else { (j_num(s.env, s.h.me, c"getColor", c"(I)I", [ji(id)]).to_u32() << 8) | 0xFF })
+        if j_threw(s.env) { break }
+    }
+    for o in [kind, from, res] { j_drop(s.env, o) }
+    wall_of(c)
 }
 
 priv fn Shell.take_insets(s: Shell, mut a: App, v: u64, k: u64) {

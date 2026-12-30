@@ -52,6 +52,25 @@ pub const PRESETS: [Preset; 12] = [
     Preset { id: "catppuccin_mocha", name: "Mocha", main: [0xCBA6F7FF, 0x8839EFFF], bg: [0x1E1E2EFF, 0xEFF1F5FF], card: [0x313244FF, 0xDCE0E8FF], frost: [0x89B4FAFF, 0x1E66F5FF] },
 ]
 
+/// Material You: the colours Android makes from the wallpaper, dark first. Before Android 12 there are none.
+@derive(Copy) pub struct Wall { on: bool, main: [u32; 2], on_main: [u32; 2], pick: [u32; 2], on_pick: [u32; 2], frost: [u32; 2], ink: [u32; 2], dim: [u32; 2], bg: [u32; 2], card: [u32; 2] }
+pub fn no_wall() -> Wall { let z: [u32; 2] = [0, 0]; Wall { on: false, main: z, on_main: z, pick: z, on_pick: z, frost: z, ink: z, dim: z, bg: z, card: z } }
+
+/// What Android calls them. A higher number is darker.
+pub const SHADES: [str; 18] = [
+    "system_accent1_200", "system_accent1_600", "system_accent1_800", "system_accent1_0", "system_accent1_700", "system_accent1_100", "system_accent1_100", "system_accent1_900",
+    "system_accent3_200", "system_accent3_600", "system_neutral1_100", "system_neutral1_900", "system_neutral2_300", "system_neutral2_600",
+    "system_neutral1_900", "system_neutral1_10", "system_neutral1_800", "system_neutral1_50",
+]
+/// `c`: a colour for each name in `SHADES`, 0 when the phone doesn't have it.
+pub fn wall_of(c: [u32]) -> Wall {
+    if c.len() < SHADES.len() { return no_wall() }
+    for x in c { if x == 0 { return no_wall() } }
+    // Material's own surfaces lie between these steps.
+    let bg: u32 = mix(c[14], 0x000000FF, 0.35)
+    Wall { on: true, main: [c[0], c[1]], on_main: [c[2], c[3]], pick: [c[4], c[5]], on_pick: [c[6], c[7]], frost: [c[8], c[9]], ink: [c[10], c[11]], dim: [c[12], c[13]], bg: [bg, c[15]], card: [mix(c[14], c[16], 0.3), c[17]] }
+}
+
 @inline priv fn part(c: u32, shift: u32) -> f32 { ((c >> shift) & 0xFF).to_f32() }
 priv fn lerp8(a: u32, b: u32, shift: u32, t: f32) -> u32 { std.num.clamp(part(a, shift) + (part(b, shift) - part(a, shift)) * t + 0.5, 0.0, 255.0).to_u32() << shift }
 
@@ -86,31 +105,37 @@ pub fn color_hex(c: u32) -> str {
 
 priv fn own(given: u32, fallback: u32) -> u32 { if given != 0 { given } else { fallback } }
 
+/// Whether the colours come from the wallpaper: when that's chosen, or nothing is.
+pub fn from_wall(t: J, wall: Wall) -> bool { wall.on && (t.s("preset").is_empty() || t.s("preset") == "material") }
+
 /// The settings `t` holds: `mode` system, light or dark, `amoled`, `preset`, and colours of your own.
-pub fn look_of(t: J, night: bool) -> Look {
+pub fn look_of(t: J, night: bool, wall: Wall) -> Look {
     let mode: str = t.s("mode").to_owned()
     let dark: bool = if mode == "light" { false } else if mode == "dark" { true } else { night }
     let amoled: bool = dark && t.s("amoled") != "false"
     let p: view Preset = PRESETS[preset(t.s("preset"))]
     let i: u64 = if dark { 0 } else { 1 }
-    let bg: u32 = own(hex_color(t.s("bg")), if amoled { 0x000000FF } else { p.bg[i] })
-    let card: u32 = own(hex_color(t.s("card")), if amoled { 0x14171DFF } else { p.card[i] })
-    let main: u32 = own(hex_color(t.s("main")), p.main[i])
-    let frost: u32 = own(hex_color(t.s("frost")), p.frost[i])
+    let you: bool = from_wall(t, wall)
+    let bg: u32 = own(hex_color(t.s("bg")), if amoled { 0x000000FF } else if you { wall.bg[i] } else { p.bg[i] })
+    let card: u32 = own(hex_color(t.s("card")), if you { wall.card[i] } else if amoled { 0x14171DFF } else { p.card[i] })
+    let main: u32 = own(hex_color(t.s("main")), if you { wall.main[i] } else { p.main[i] })
+    let frost: u32 = own(hex_color(t.s("frost")), if you { wall.frost[i] } else { p.frost[i] })
+    // A main colour of your own brings its own shades.
+    let tones: bool = you && !t.has("main")
     let note: u32 = own(hex_color(t.s("note")), if dark { 0xF2B581FF } else { 0x8A4B08FF })
     let far: u32 = if dark { 0xFFFFFFFF } else { 0x000000FF }
-    let pick: u32 = mix(bg, main, if dark { 0.24 } else { 0.14 })
+    let pick: u32 = if tones { wall.pick[i] } else { mix(bg, main, if dark { 0.24 } else { 0.14 }) }
     let round: f32 = t.f("round").to_f32()
     let head: f32 = t.f("head").to_f32()
     let font: f32 = t.f("font").to_f32()
     Look {
         dark, bg, card,
         high: mix(card, far, if dark { 0.06 } else { 0.05 }), low: mix(bg, card, 0.65),
-        ink: if dark { 0xEFF3FAFF } else { 0x101826FF },
-        dim: if dark { mix(bg, 0x9AA7BAFF, 0.85) } else { mix(bg, 0x53647AFF, 0.88) },
+        ink: if you { wall.ink[i] } else if dark { 0xEFF3FAFF } else { 0x101826FF },
+        dim: if you { wall.dim[i] } else if dark { mix(bg, 0x9AA7BAFF, 0.85) } else { mix(bg, 0x53647AFF, 0.88) },
         line: mix(card, far, if dark { 0.12 } else { 0.10 }), edge: mix(card, far, if dark { 0.24 } else { 0.20 }),
-        main, on_main: if bright(main) > 0.56 { 0x10161DFF } else { 0xF6F9FCFF },
-        pick, on_pick: mix(main, far, if dark { 0.26 } else { 0.22 }),
+        main, on_main: if tones { wall.on_main[i] } else if bright(main) > 0.56 { 0x10161DFF } else { 0xF6F9FCFF },
+        pick, on_pick: if tones { wall.on_pick[i] } else { mix(main, far, if dark { 0.26 } else { 0.22 }) },
         frost: mix(bg, frost, if dark { 0.22 } else { 0.14 }), on_frost: frost,
         note: mix(bg, note, if dark { 0.20 } else { 0.16 }), on_note: note,
         good: if dark { 0x112A20FF } else { 0xD8F3E6FF }, on_good: if dark { 0x5AD19AFF } else { 0x0E6A4CFF },
@@ -137,8 +162,22 @@ test "colours" {
     assert hex_color("BFD7F") == 0
     assert color_hex(0x14171DFF) == "#14171D"
     assert mix(0x000000FF, 0xFFFFFFFF, 0.5) == 0x808080FF
-    let l = look_of(json_nil(), true)
+    let l = look_of(json_nil(), true, no_wall())
     assert l.bg == 0x000000FF
     assert l.main == 0xBFD7FFFF
-    assert look_of(parsed("{\"mode\":\"light\",\"preset\":\"emerald\"}"), true).main == 0x0E7C5AFF
+    assert look_of(parsed("{\"mode\":\"light\",\"preset\":\"emerald\"}"), true, no_wall()).main == 0x0E7C5AFF
+    let c: Vec<u32> = []
+    for i in 0..SHADES.len() { c.push(((i.to_u32() + 1) << 12) | 0xFF) }
+    let w: Wall = wall_of(c)
+    let you: J = parsed("{\"preset\":\"material\"}")
+    assert look_of(you, true, w).main == c[0]
+    assert look_of(you, false, w).main == c[1]
+    assert look_of(you, true, w).bg == 0x000000FF
+    assert look_of(json_nil(), true, w).main == c[0]
+    assert look_of(parsed("{\"preset\":\"emerald\"}"), true, w).main == 0x6CE5B1FF
+    // A phone without them, or with a hole in them, gets the first preset.
+    assert look_of(you, true, no_wall()).main == 0xBFD7FFFF
+    c[5] = 0
+    assert !wall_of(c).on
+    assert look_of(parsed("{\"preset\":\"material\",\"main\":\"#FF0000\"}"), true, w).main == 0xFF0000FF
 }

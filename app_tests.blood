@@ -113,6 +113,10 @@ fn t_start(wide: f64, dark: bool) -> App {
     let a: App = App.new(1798642800.0, 100.0)
     a.open("", "{\"tab\":\"tickets\"}", "{\"token\":\"mock\",\"server\":\"https://plus.polyfrost.org\"}", "{}")
     a.sized(wide, 914.0, 2.6, dark)
+    // As on a phone with a wallpaper of its own.
+    let c: Vec<u32> = []
+    for i in 0..SHADES.len() { c.push(((i.to_u32() * 9 + 40) * 0x01010100) | 0xFF) }
+    a.walled(wall_of(c))
     a.inset(48.0, 24.0, 0.0, 0.0, 0.0)
     move a
 }

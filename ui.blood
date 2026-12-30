@@ -52,6 +52,7 @@ pub struct Ui {
     /// The preset and own colours, as kept.
     theme: J
     night: bool
+    wall: Wall
     w: f32
     h: f32
     top: f32
@@ -108,7 +109,7 @@ pub struct Ui {
 
 pub fn Ui.new() -> Ui {
     Ui {
-        look: look_of(json_nil(), true), theme: json_nil(), night: true, w: 0.0, h: 0.0, top: 0.0, bottom: 0.0, left: 0.0, right: 0.0, ime: 0.0, t: 0.0, dt: 0.016, now: 0.0, frame: 1, moving: false, live: true,
+        look: look_of(json_nil(), true, no_wall()), theme: json_nil(), night: true, wall: no_wall(), w: 0.0, h: 0.0, top: 0.0, bottom: 0.0, left: 0.0, right: 0.0, ime: 0.0, t: 0.0, dt: 0.016, now: 0.0, frame: 1, moving: false, live: true,
         spots: [], cut: Cut { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, cuts: [], rolls: [], eases: [], f: Finger.new(), blocks: [],
         buzz: 0, pulled: 0, again: false, shut_due: 0, acts: [], needs: [], form: Map.new<str, str>(), focus: "", seat: seat_none(), seated: false, covered: false, tall: 0.0,
         page: 0, x: 0.0, y: 0.0, wide: 0.0, y0: 0.0, from: 0.0, till: 0.0,
