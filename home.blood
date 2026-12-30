@@ -1,7 +1,6 @@
 /// The first page, the feed, and the page that leads to everything else.
 namespace support
 
-priv const CLAIMED: str = "/tickets?ownership=mine"
 /// How many a list has, as far as it's loaded.
 priv fn some(d: Data, path: str) -> str { if !d.has(path) { return "" }; let n: u64 = d.doc(path).items().len(); if d.doc(path).s("next").is_empty() { "$n" } else { "$n+" } }
 
@@ -9,7 +8,7 @@ priv fn some(d: Data, path: str) -> str { if !d.has(path) { return "" }; let n: 
 priv fn next_up(d: Data, now: f64) -> Option<u64> {
     let best: Option<u64> = .None
     let at: f64 = 1.0e18
-    let all: view Vec<J> = d.doc(CLAIMED).items()
+    let all: view Vec<J> = d.doc(MINE_PATH).items()
     for i in 0..all.len() {
         if all[i].s("status") != "open" || iso(all[i].o("snoozed_until")) > now { continue }
         let r: f64 = release_at(all[i], now)
@@ -44,11 +43,11 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if away { if u.banner(key("h.away"), "You're away", "Until ${by_then(iso(s.o("away_until")), u.now)}. New tickets aren't assigned to you.", I_MOON, NOTE, "I'm back", d.sent("away")) { u.acts.push(.Send(Ask { key: "away", method: "PUT", path: "/me/status", body: "{\"away_until\":null}", note: "You're available again", stale: ["/me/status", "/staff"] })) }; u.gap(10.0) }
 
     if d.views() {
-        u.need(CLAIMED, 45.0)
+        u.need(MINE_PATH, 45.0)
         let claims: str = if d.has("/me/status") { "${s.n("claims")} of ${s.n("max_claims")} claims" } else { "" }
         let (x, y, w) = (u.x, u.y, u.wide)
         if next_up(d, u.now) is .Some(i) {
-            let t: view J = d.doc(CLAIMED).items()[i]
+            let t: view J = d.doc(MINE_PATH).items()[i]
             let id: str = t.o("id")
             let b: u64 = u.lay(key_s("hero", title_of(t)), title_of(t), w - 40.0, 22.0, BOLD, false)
             let th: f32 = std.num.min(u.blocks[b].h, 62.0 * l.font)
@@ -73,8 +72,8 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
                 u.mid("Open ticket", x + 20.0 + bw / 2.0, y + h - 39.0, 14.5, BOLD, MID, l.on_main)
                 if gone > 0.0 && gone - u.now < 12.0 * HOUR { let _ = u.badge("Releases in ${until(gone, u.now)}", x + 30.0 + bw, y + h - 39.0, if gone - u.now < 3.0 * HOUR { BAD } else { NOTE }, .Some(I_CLOCK)) }
             }
-        } else if d.has(CLAIMED) {
-            let free: u64 = d.doc("/tickets?ownership=up_for_grabs").items().len()
+        } else if d.has(MINE_PATH) {
+            let free: u64 = d.doc(FREE_PATH).items().len()
             u.y += 132.0
             if u.tap(key("h.none"), x, y, w, 132.0) { u.set("queue", "up_for_grabs"); u.acts.push(.Tab("tickets")) }
             Canvas.rect(x, y, w, 132.0, 28.0, l.pick)
@@ -85,13 +84,13 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             let _ = u.line("You're caught up", x + 20.0, y + 62.0, w - 40.0, 22.0, BOLD, l.on_pick)
             let _ = u.line(if free == 0 { "None of your tickets wait for an answer." } else { "${count(free.to_i64(), "ticket waits", "tickets wait")} for someone to take it" }, x + 20.0, y + 88.0, w - 60.0, 13.5, REG, faint(l.on_pick, 0.85))
             Canvas.icon(I_ARROW_RIGHT, x + w - 42.0, y + 88.0, 22.0, l.on_pick)
-        } else if d.bad(CLAIMED).is_empty() { Canvas.rect(x, y, w, 160.0, 28.0, l.card); u.moving = true; u.y += 160.0 } else { u.failed(d, CLAIMED) }
+        } else if d.bad(MINE_PATH).is_empty() { Canvas.rect(x, y, w, 160.0, 28.0, l.card); u.moving = true; u.y += 160.0 } else { u.failed(d, MINE_PATH) }
 
         u.gap(10.0)
         // The day, UTC, so that the address stays the same and what was loaded is found again.
         let since: str = "/stats?from=${enc(iso_text(std.f64.floor(u.now / DAY) * DAY - 30.0 * DAY))}"
         u.need(since, 900.0)
-        for q in ["up_for_grabs", "escalated", "live"] { u.need("/tickets${queue_path(q)}", 60.0) }
+        for q in ["up_for_grabs", "escalated", "live"] { u.need(queue_path(q), 60.0) }
         let names: [str; 6] = ["mine", "up_for_grabs", "escalated", "open", "live", "stats"]
         let words: [str; 6] = ["Mine", "Unassigned", "Escalated", "Open", "Frost live", "Last 30 days"]
         let icons: [u32; 6] = [I_USER, I_HAND, I_CHEVRONS_UP, I_INBOX, I_BOT, I_CHART_COLUMN]
@@ -105,7 +104,7 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             Canvas.corners(cx, cy, tw, 84.0, if i == 0 { r } else { 6.0 }, if i == 2 { r } else { 6.0 }, if i == 5 { r } else { 6.0 }, if i == 3 { r } else { 6.0 }, l.card)
             let g: f32 = u.glow(me)
             if g > 0.01 { Canvas.rect(cx, cy, tw, 84.0, 6.0, faint(l.ink, 0.09 * g)) }
-            let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, CLAIMED), _ => some(d, "/tickets${queue_path(names[i])}") }
+            let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, MINE_PATH), _ => some(d, queue_path(names[i])) }
             let hot: bool = n != "0" && !n.is_empty() && (i == 1 || i == 2)
             u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 30.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink })
             Canvas.icon(icons[i], cx + tw - 30.0, cy + 14.0, 16.0, l.dim)

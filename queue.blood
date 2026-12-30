@@ -1,0 +1,339 @@
+/// The Tickets page: which tickets, in which order, and what's solved below them.
+///
+/// The backend sends the newest ticket first, 50 at a time, and knows few other orders. For those the
+/// app loads every page of what's still open and sorts here.
+namespace support
+
+pub const OPEN_STATES: str = "open,pending,on_hold"
+pub const DONE_STATES: str = "resolved,closed"
+pub const MINE_PATH: str = "/tickets?ownership=mine&status=open%2Cpending%2Con_hold"
+pub const FREE_PATH: str = "/tickets?ownership=up_for_grabs&status=open%2Cpending%2Con_hold"
+pub const QUEUES: [str; 10] = ["up_for_grabs", "mine", "live", "open", "pending", "escalated", "watching", "on_hold", "resolved", "all"]
+pub fn queue_label(q: str) -> str {
+    match q { "up_for_grabs" => "Unassigned", "mine" => "Mine", "live" => "Live", "open" => "Open", "pending" => "Pending", "on_hold" => "On hold", "escalated" => "Escalated", "watching" => "Watching", "resolved" => "Solved", _ => "All" }
+}
+
+/// What a list asks the backend for, besides the category: that takes only one at a time.
+struct Wish { own: str, status: str, watching: bool, source: str, tag: str, language: str, words: str, free: bool }
+fn wish(q: str, done: bool) -> Wish {
+    let own: str = match q { "up_for_grabs" | "mine" | "escalated" => q.clone(), "live" => "agent", _ => "" }
+    let status: str = if done { DONE_STATES.clone() } else { match q { "open" | "pending" | "on_hold" => q.clone(), "resolved" => DONE_STATES.clone(), _ => OPEN_STATES.clone() } }
+    let w: Wish = Wish { own, status, watching: q == "watching", source: "", tag: "", language: "", words: "", free: false }
+    w.settle()
+    move w
+}
+/// The backend lists tickets without an owner by how long they wait, so the ones solved last would come at
+/// the very end. Solved ones are asked for without that, and picked out here.
+fn Wish.settle(mut w: Wish) { if w.own == "up_for_grabs" && w.status == DONE_STATES { w.own = ""; w.free = true } }
+fn Wish.path(w: Wish, category: str) -> str {
+    "/tickets${query(["ownership", w.own.clone(), "status", w.status.clone(), "sort", if w.own == "escalated" && w.status != DONE_STATES { "escalated" } else { "" }, "watching", if w.watching { "true" } else { "" }, "category", category.clone(), "source", w.source.clone(), "tag", w.tag.clone(), "language", w.language.clone(), "q", w.words.clone()])}"
+}
+pub fn queue_path(q: str) -> str { wish(q, false).path("") }
+
+// ── the order ───────────────────────────────────────────────────────────────────────────────
+
+const SORTS: [str; 5] = ["", "quiet", "recent", "old", "new"]
+priv fn sort_label(s: str, q: str) -> str {
+    match s {
+        "quiet" => "Longest since last message", "recent" => "Latest message first", "old" => "Oldest ticket first", "new" => "Newest ticket first",
+        _ => match q { "up_for_grabs" => "Longest wait first", "mine" => "Next to release first", "escalated" => "Longest escalated first", _ => "Newest ticket first" },
+    }
+}
+/// The order a list comes in from the backend, in the words of `sort_by_of`: "" for the queue's own.
+priv fn comes_sorted(s: str, q: str) -> bool { match q { "up_for_grabs" | "escalated" => s.is_empty(), "mine" => s == "new", _ => s.is_empty() || s == "new" } }
+/// Lowest first.
+priv fn place_of(t: J, s: str, q: str, now: f64) -> f64 {
+    let number: f64 = t.n("number").to_f64()
+    match s {
+        "quiet" => active_at(t), "recent" => 0.0 - active_at(t), "old" => number, "new" => 0.0 - number,
+        _ => match q {
+            "up_for_grabs" => waits_since(t), "escalated" => iso(t.o("escalated_at")),
+            "mine" => { let r: f64 = release_at(t, now); if r > 0.0 { r } else { 9.0e12 - active_at(t) } },
+            _ => 0.0 - number,
+        },
+    }
+}
+
+// ── the list ────────────────────────────────────────────────────────────────────────────────
+
+@derive(Copy) struct Spotted { doc: u64, i: u64, by: f64 }
+struct Found { rows: Vec<Spotted>, more: Vec<str>, bad: str, pages: u64, cut: bool }
+
+/// More pages than this aren't loaded to sort them: a thousand tickets.
+priv const MOST: u64 = 20
+
+/// Everything that's loaded of these lists, one ticket once and sorted. `whole` when every page is needed
+/// to tell the order. Otherwise what might still get something before it is held back.
+fn Ui.gather(mut u: Ui, d: Data, firsts: Vec<str>, q: str, s: str, whole: bool, free: bool) -> Found {
+    let out: Found = Found { rows: [], more: [], bad: "", pages: 0, cut: false }
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    let last: f64 = 9.0e18
+    let old: Vec<str> = []
+    for first in firsts {
+        let path: str = first.clone()
+        let been: Vec<str> = []
+        let end: f64 = -9.0e18
+        let rest: bool = false
+        loop {
+            u.need(path, if path == first { 45.0 } else { 120.0 })
+            let .Some(at) = d.find(path) else { rest = true; break }
+            if d.docs[at].at == 0.0 { rest = true; break }
+            been.push(path.clone())
+            out.pages += 1
+            let v: view J = d.docs[at].v
+            for i in 0..v.items().len() {
+                let t: view J = v.items()[i]
+                end = place_of(t, s, q, u.now)
+                if seen.contains(t.s("id")) { continue }
+                seen.insert(t.o("id"), true)
+                if free && t.s("ownership") != "up_for_grabs" { continue }
+                out.rows.push(Spotted { doc: at, i, by: end })
+            }
+            let next: str = v.o("next")
+            if next.is_empty() { break }
+            path = "$first${if first.contains("?") { "&" } else { "?" }}cursor=${enc(next)}"
+            // A list that changed between its pages could lead back to one that was here already.
+            if in_vec(been, path) { break }
+            if whole && been.len() >= MOST { out.cut = true; break }
+            if d.find(path) is .Some(k) { if d.docs[k].at > 0.0 { continue } }
+            rest = true
+            break
+        }
+        if rest {
+            if d.bad(path).is_empty() { out.more.push(path.clone()); if !whole { last = std.num.min(last, end) } }
+            else if out.bad.is_empty() { out.bad = path.clone() }
+            // It was all here before the first page changed: what was found then stays until the rest is here again.
+            if whole { for p in texts(u.get("chain:$first")) { old.push(p.clone()) } }
+        } else if whole { u.set("chain:$first", quotes(been)) }
+    }
+    for p in old {
+        let .Some(at) = d.find(p) else { continue }
+        for i in 0..d.docs[at].v.items().len() {
+            let t: view J = d.docs[at].v.items()[i]
+            if seen.contains(t.s("id")) { continue }
+            seen.insert(t.o("id"), true)
+            out.rows.push(Spotted { doc: at, i, by: place_of(t, s, q, u.now) })
+        }
+    }
+    if !out.more.is_empty() && !whole { out.rows.retain() { (r: Spotted) -> bool => r.by <= last } }
+    out.rows.sort_by() { (a: Spotted, b: Spotted) -> std.Ordering => if a.by < b.by { .Less } else if a.by > b.by { .Greater } else { .Equal } }
+    move out
+}
+priv fn in_vec(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
+
+/// Draws them, and loads the next page near the end. Says how many there are, or -1 while that isn't known.
+priv fn Ui.ticket_list(mut u: Ui, d: Data, firsts: Vec<str>, q: str, s: str, free: bool) -> i64 needs { Canvas } {
+    let whole: bool = !comes_sorted(s, q)
+    // Few of the solved ones may be the ones looked for. That's no reason to load all there ever were.
+    let far: str = "far:${firsts[0]}"
+    let reach: u64 = 6 + number(u.get(far)).to_u64()
+    let f: Found = u.gather(d, firsts, q, s, whole, free)
+    let n: u64 = f.rows.len()
+    let stop: bool = free && f.pages >= reach && !f.more.is_empty()
+    for i in 0..n { u.ticket_row(d, d.docs[f.rows[i].doc].v.items()[f.rows[i].i], i, n, q, s) }
+    if !f.bad.is_empty() { u.gap(8.0); u.failed(d, f.bad); return -1 }
+    if stop {
+        u.gap(10.0)
+        if u.button(key("t.far"), "Look further back", .None, u.x, u.y, u.wide, 46.0, GREY, false) { u.set(far, "${reach}") }
+        u.gap(46.0)
+        return n.to_i64()
+    }
+    if f.cut { u.gap(8.0); u.para("Sorted from the newest ${MOST * 50} tickets. Older ones aren't in this list.", 13.0, REG, LEFT, u.look.dim) }
+    if f.more.is_empty() { return n.to_i64() }
+    if whole || u.y < u.till + 900.0 { for p in f.more { u.need(p, 90.0) } }
+    u.gap(2.5)
+    u.ghosts(if n == 0 { 6 } else { 2 }, ROW)
+    // While a list loads again, what was scrolled to stays where it is.
+    let r: Roll = u.rolls[u.roll_of(u.page)]
+    if u.page != 0 { u.y = std.num.max(u.y, std.num.min(u.y0 + r.total - 20.0, u.till)) }
+    -1
+}
+
+// ── the page ────────────────────────────────────────────────────────────────────────────────
+
+/// Whether a filter of the find sheet is set, besides the words and the category.
+priv fn Ui.filtered(u: Ui) -> bool { for k in ["find.source", "find.ownership", "find.tag", "find.language"] { if !u.get(k).is_empty() { return true } }; false }
+
+priv fn Ui.wished(u: Ui, q: str, words: str, done: bool) -> Wish {
+    let w: Wish = wish(if words.is_empty() { q.clone() } else { "all" }, done)
+    let own: str = u.get("find.ownership").to_owned()
+    if !own.is_empty() { w.own = move own; w.free = false; w.settle() }
+    w.source = u.get("find.source").to_owned()
+    w.tag = u.get("find.tag").trim()
+    w.language = u.get("find.language").trim()
+    w.words = words.clone()
+    move w
+}
+priv fn Ui.lists(u: Ui, w: Wish) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in texts(u.get("find.category")) { out.push(w.path(c)) }
+    if out.is_empty() { out.push(w.path("")) }
+    move out
+}
+
+/// A small button that opens a choice and says what's chosen. Answers how wide it is.
+priv fn Ui.opener(mut u: Ui, id: str, icon: u32, s: str, on: bool, x: f32, max: f32, sheet: str) -> f32 needs { Canvas } {
+    let l: Look = u.look
+    let h: f32 = 36.0
+    let word: str = u.fit(s, 12.5, SEMI, max - 54.0)
+    let w: f32 = u.width(word, 12.5, SEMI) + 54.0
+    let me: u64 = key_s("choice", id)
+    if u.tap(me, x, u.y - 4.0, w, h + 8.0) { u.sheet(sheet, "") }
+    Canvas.rect(x, u.y, w, h, 12.0, if on { l.pick } else { l.card })
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, u.y, w, h, 12.0, faint(l.ink, 0.08 * g)) }
+    let ink: u32 = if on { l.on_pick } else { l.ink }
+    Canvas.icon(icon, x + 11.0, u.y + h / 2.0 - 7.0, 14.0, ink)
+    u.mid(word, x + 31.0, u.y + h / 2.0, 12.5, SEMI, LEFT, ink)
+    Canvas.icon(I_CHEVRON_DOWN, x + w - 21.0, u.y + h / 2.0 - 6.5, 13.0, ink)
+    w
+}
+priv fn category_word(list: str) -> str {
+    let v: Vec<str> = texts(list)
+    if v.is_empty() { "Category" } else if v.len() == 1 { category_label(v[0]) } else { "${category_label(v[0])} +${v.len() - 1}" }
+}
+
+pub fn page_tickets(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    u.banner_title("Tickets")
+    let ty: f32 = u.top + 34.0
+    if u.knob(key("live"), I_BOT, u.w - 84.0, ty, 20.0, 21.0, 0, l.ink) { u.go("live", "") }
+    let narrowed: bool = u.filtered()
+    if u.knob(key("filter"), I_SLIDERS_HORIZONTAL, u.w - 36.0, ty, 20.0, 20.0, if narrowed { l.main } else { l.card }, if narrowed { l.on_main } else { l.ink }) { u.sheet("find", "") }
+    u.column()
+    u.y = u.from
+    u.search("find.q", "Subject, player or #number")
+    u.y += 10.0
+    if u.get("find.q") != u.get("find.sent") { if u.t - u.typed_at > 0.28 { u.set("find.sent", u.get("find.q").to_owned()) } else { u.moving = true } }
+    let words: str = u.get("find.sent").trim()
+    let q: str = u.pick("queue", if d.dev_only() { "escalated" } else { "up_for_grabs" })
+    let names: Vec<str> = []
+    let labels: Vec<str> = []
+    if d.dev_only() { names = ["escalated", "watching", "all"] } else { for x in QUEUES { names.push(x.clone()) } }
+    for x in names { labels.push(queue_label(x)) }
+    let at: str = if words.is_empty() { q.clone() } else { "" }
+    if u.chips("queue", names.view_of(), labels.view_of(), at) is .Some(x) { u.set("queue", x); u.set("find.q", ""); u.set("find.sent", ""); u.set("done", ""); u.acts.push(.Blur); u.acts.push(.Keep); let r: u64 = u.roll_of(p.key); u.rolls[r].pos = 0.0 }
+    u.from = u.y + 4.0
+    u.begin(p.key)
+    u.gap(6.0)
+
+    // Searching looks everywhere, whatever queue was open.
+    let from: str = if words.is_empty() { q.clone() } else { "all" }
+    let w: Wish = u.wished(q, words, false)
+    let shown: str = if w.own == "up_for_grabs" || w.own == "escalated" || w.own == "mine" { w.own.clone() } else if from == "mine" || from == "up_for_grabs" || from == "escalated" { "all" } else { from.clone() }
+    let sort: str = u.get("sort").to_owned()
+    let cats: str = u.get("find.category").to_owned()
+    let cw: f32 = u.opener("category", I_TAG, category_word(cats), !cats.is_empty(), u.x, u.wide * 0.42, "category")
+    let _ = u.opener("sort", I_ARROW_DOWN_UP, sort_label(sort, shown), !sort.is_empty(), u.x + cw + 6.0, u.wide - cw - 6.0, "sort")
+    u.gap(46.0)
+
+    let only: bool = w.status == DONE_STATES
+    let n: i64 = u.ticket_list(d, u.lists(w), shown, sort_for(sort, only), w.free)
+    let some_filter: bool = narrowed || !cats.is_empty()
+    if n == 0 {
+        if !words.is_empty() { u.para("No open ticket matches “$words”.", 14.0, REG, LEFT, l.dim); u.gap(4.0) }
+        else if some_filter { u.nothing(I_SEARCH, "Nothing found", "No ticket here matches the filters.", INFO) }
+        else if q == "up_for_grabs" { u.nothing(I_CIRCLE_CHECK, "Nobody is waiting", "Every open ticket has an owner.", GOOD) }
+        else { u.nothing(I_INBOX, "No tickets here", queue_empty(q), INFO) }
+    }
+    if n < 0 || q == "open" && words.is_empty() || q == "pending" && words.is_empty() || q == "on_hold" && words.is_empty() || only { u.end(); return }
+
+    // What's solved is out of the way until it's asked for. Whoever searches wants to find it.
+    let flag: str = if words.is_empty() { "done" } else { "done.hide" }
+    let open: bool = u.on(flag) == words.is_empty()
+    u.gap(18.0)
+    if u.row(key("t.done"), Row { title: "Solved and closed", icon: .Some(I_CIRCLE_CHECK), tone: PLAIN, trail: if open { "Hide" } else { "Show" }, arrow: false }, 0, 1) { u.flip(flag) }
+    if open {
+        u.gap(8.0)
+        let b: Wish = u.wished(q, words, true)
+        let m: i64 = u.ticket_list(d, u.lists(b), "done", "new", b.free)
+        if m == 0 { u.para(if words.is_empty() { "None yet." } else { "No solved ticket matches. Message text isn't searched." }, 14.0, REG, LEFT, l.dim) }
+    }
+    u.end()
+}
+/// All solved tickets are too many to load for another order.
+priv fn sort_for(s: str, done: bool) -> str { if done { "new" } else { s.clone() } }
+priv fn queue_empty(q: str) -> str { match q { "mine" => "Tickets you claim or get assigned show up here.", "live" => "Frost isn't on any ticket.", "escalated" => "No ticket waits for a developer.", "watching" => "Watch a ticket to keep it here.", _ => "New ones show up by themselves." } }
+
+// ── its sheets ──────────────────────────────────────────────────────────────────────────────
+
+priv fn Ui.list_top(mut u: Ui) { let r: u64 = u.roll_of(key("tickets")); u.rolls[r].pos = 0.0 }
+
+pub fn sheet_sort(mut u: Ui) needs { Canvas } {
+    u.sheet_title("Sort tickets", "")
+    let now: str = u.get("sort").to_owned()
+    for i in 0..SORTS.len() {
+        let s: str = SORTS[i].clone()
+        let title: str = if s.is_empty() { "Standard" } else { sort_label(s, "") }
+        let sub: str = match s { "" => "Each list in its own order, like the longest wait first for Unassigned", "quiet" => "The ones nobody has written in for a while come first", _ => "" }
+        if u.row(key_s("sort", s), Row { title, sub, icon: .Some(I_CIRCLE), arrow: false, lit: s == now, ring: true }, i, SORTS.len()) { u.set("sort", s); u.list_top(); u.acts.push(.Keep); u.acts.push(.Shut) }
+    }
+    u.gap(10.0)
+    u.para("Solved tickets always show the newest first.", 13.0, REG, LEFT, u.look.dim)
+}
+
+/// Any number of categories.
+priv fn Ui.categories(mut u: Ui, id: str) needs { Canvas } {
+    let names: Vec<str> = []
+    let words: Vec<str> = []
+    let on: Vec<bool> = []
+    let now: str = u.get("find.category").to_owned()
+    for c in CATEGORIES { names.push(c.clone()); words.push(category_label(c)); on.push(in_list(now, c)) }
+    if u.tags(id, names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("find.category", toggled(now, x)); u.list_top() }
+}
+priv fn toggled(list: str, x: str) -> str {
+    let out: Vec<str> = []
+    for c in CATEGORIES { if in_list(list, c) != (c == x) { out.push(c.clone()) } }
+    if out.is_empty() { "" } else { quotes(out) }
+}
+pub fn sheet_category(mut u: Ui) needs { Canvas } {
+    u.sheet_title("Category", "Pick as many as you like. This also counts while searching.")
+    u.gap(6.0)
+    u.categories("c.category")
+    u.gap(18.0)
+    let w: f32 = (u.wide - 8.0) / 2.0
+    if u.button(key("c.clear"), "All categories", .None, u.x, u.y, w, 50.0, GREY, false) { u.set("find.category", ""); u.list_top(); u.acts.push(.Shut) }
+    if u.button(key("c.show"), "Show tickets", .None, u.x + w + 8.0, u.y, w, 50.0, FILLED, false) { u.acts.push(.Shut) }
+    u.gap(50.0)
+}
+
+/// What the find sheet asks for.
+pub fn sheet_find(mut u: Ui) needs { Canvas } {
+    u.sheet_title("Find tickets", "The words look through subjects, players and numbers, not messages.")
+    u.title("Category")
+    u.categories("f.category")
+    u.title("Channel")
+    if u.chips("f.source", ["", "discord", "ingame", "launcher", "panel"], ["Any", "Discord", "In game", "Launcher", "Panel"], u.get("find.source").to_owned()) is .Some(x) { u.set("find.source", x) }
+    u.title("Owner")
+    if u.chips("f.owner", ["", "up_for_grabs", "mine", "claimed", "assigned", "stale", "agent", "escalated"], ["Any", "Unassigned", "Me", "Claimed", "Assigned", "Stale", "Frost", "Escalated"], u.get("find.ownership").to_owned()) is .Some(x) { u.set("find.ownership", x) }
+    u.gap(14.0)
+    u.field("find.tag", "Tag", "Any", 1)
+    u.gap(8.0)
+    u.field("find.language", "Language code", "Any, or one like en or de", 1)
+    u.gap(14.0)
+    let w: f32 = (u.wide - 8.0) / 2.0
+    if u.button(key("f.clear"), "Clear", .None, u.x, u.y, w, 50.0, GREY, false) { for k in ["find.q", "find.sent", "find.category", "find.source", "find.ownership", "find.tag", "find.language"] { u.set(k, "") }; u.acts.push(.Shut) }
+    if u.button(key("f.show"), "Show tickets", .None, u.x + w + 8.0, u.y, w, 50.0, FILLED, false) { u.acts.push(.Shut) }
+    u.gap(50.0)
+}
+
+test "ticket lists" {
+    assert "/tickets?ownership=mine&status=open%2Cpending%2Con_hold" == queue_path("mine")
+    assert MINE_PATH == queue_path("mine")
+    assert FREE_PATH == queue_path("up_for_grabs")
+    assert queue_path("escalated") == "/tickets?ownership=escalated&status=open%2Cpending%2Con_hold&sort=escalated"
+    assert queue_path("resolved") == "/tickets?status=resolved%2Cclosed"
+    // The solved ones without an owner are picked out here.
+    let w: Wish = wish("up_for_grabs", true)
+    assert w.free
+    assert w.path("bug") == "/tickets?status=resolved%2Cclosed&category=bug"
+    assert toggled("", "bug") == "[\"bug\"]"
+    assert toggled(toggled("", "bug"), "crash") == "[\"crash\",\"bug\"]"
+    assert toggled(toggled("", "bug"), "bug") == ""
+    let t: J = parsed("{\"number\":7,\"last_activity_at\":\"2026-12-30T14:46:12Z\"}")
+    assert place_of(t, "quiet", "open", 0.0) == 1798641972.0
+    assert place_of(t, "recent", "open", 0.0) == -1798641972.0
+    assert place_of(t, "", "open", 0.0) == -7.0
+    assert !comes_sorted("quiet", "up_for_grabs")
+    assert !comes_sorted("new", "up_for_grabs")
+}

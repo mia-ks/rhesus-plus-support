@@ -1,20 +1,5 @@
-/// Tickets in lists: what a row says, the queues, and finding one.
+/// What a ticket's row in a list says.
 namespace support
-
-pub const OPEN_STATES: str = "open,pending,on_hold"
-pub const QUEUES: [str; 10] = ["up_for_grabs", "mine", "live", "open", "pending", "escalated", "watching", "on_hold", "resolved", "all"]
-pub fn queue_label(q: str) -> str {
-    match q { "up_for_grabs" => "Unassigned", "mine" => "Mine", "live" => "Live", "open" => "Open", "pending" => "Pending", "on_hold" => "On hold", "escalated" => "Escalated", "watching" => "Watching", "resolved" => "Solved", _ => "All" }
-}
-pub fn queue_hint(q: str) -> str {
-    match q { "up_for_grabs" => "Longest wait first", "mine" => "Your tickets, next to release first", "live" => "Handled by Frost", "escalated" => "Waiting for a developer", "watching" => "Tickets you watch", _ => "Recently updated" }
-}
-pub fn queue_path(q: str) -> str {
-    match q {
-        "live" => query(["ownership", "agent", "status", OPEN_STATES]), "up_for_grabs" => query(["ownership", "up_for_grabs"]), "mine" => query(["ownership", "mine"]),
-        "watching" => query(["watching", "true"]), "escalated" => query(["ownership", "escalated", "sort", "escalated"]), "all" => "?", _ => query(["status", q.clone()]),
-    }
-}
 
 /// `{"a": x, "b": y}` of names and values that are JSON already.
 pub fn obj(pairs: [str]) -> str {
@@ -73,6 +58,7 @@ pub fn plain_text(s: str) -> str {
 
 /// Since when a ticket waits for staff, or 0.
 pub fn waits_since(t: J) -> f64 {
+    if solved(t) { return 0.0 }
     if t.s("ownership") == "up_for_grabs" { return iso(if t.has("up_for_grabs_since") { t.o("up_for_grabs_since") } else { t.o("created_at") }) }
     if t.s("status") == "open" { return active_at(t) }
     0.0
@@ -129,8 +115,9 @@ pub fn Ui.head(mut u: Ui, d: Data, uuid: str, name: str, x: f32, y: f32, size: f
 
 pub const ROW: f32 = 78.0
 
-/// One ticket of a list. A tap opens it and holding it shows what can be done right away.
-pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str) needs { Canvas } {
+/// One ticket of a list. A tap opens it and holding it shows what can be done right away. `sort`: when the
+/// list goes by the last message, that's the time at the right.
+pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str) needs { Canvas } {
     let l: Look = u.look
     let k: f32 = l.font
     let h: f32 = 34.0 + 44.0 * k
@@ -148,8 +135,9 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str) needs { C
     u.head(d, t.o("contact_uuid"), name, x + 12.0, y + h / 2.0 - 18.0, 36.0)
     let left: f32 = x + 60.0
     let since: f64 = waits_since(t)
-    let age: str = span(u.now - (if since > 0.0 { since } else { active_at(t) }), false)
-    let tone: u8 = if since > 0.0 { wait_tone(t, u.now - since) } else { PLAIN }
+    let from: f64 = if since > 0.0 && sort != "quiet" && sort != "recent" { since } else { active_at(t) }
+    let age: str = span(u.now - from, false)
+    let tone: u8 = if since > 0.0 { wait_tone(t, u.now - from) } else { PLAIN }
     let aw: f32 = u.width(age, 11.5, SEMI)
     u.mid(age, x + w - 14.0, y + 13.0 + 8.0 * k, 11.5, if tone == PLAIN { MED } else { BOLD }, RIGHT, if tone == PLAIN { l.dim } else { l.fore(tone) })
     let right: f32 = x + w - 14.0
@@ -193,102 +181,6 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str) needs { C
     }
 }
 
-@derive(Copy) struct Spotted { doc: u64, i: u64, by: f64 }
-
-/// Every loaded page of a list, one ticket once, in the order this queue wants. Loads the next page near the end.
-pub fn Ui.ticket_list(mut u: Ui, d: Data, first: str, q: str) -> u64 needs { Canvas } {
-    if !u.waits(d, first, 45.0, 8, ROW) { return 0 }
-    let hidden: Vec<str> = []
-    if q == "up_for_grabs" { u.need("/incidents?status=active", 120.0); for x in d.doc("/incidents?status=active").items() { hidden.push(x.o("id")) } }
-    let rows: Vec<Spotted> = []
-    let path: str = first.clone()
-    let next: str = ""
-    let more: bool = false
-    let been: Vec<str> = [first.clone()]
-    let seen: Map<str, bool> = Map.new<str, bool>()
-    loop {
-        let .Some(at) = d.find(path) else { more = true; break }
-        if d.docs[at].at == 0.0 { more = true; break }
-        if path != first { u.need(path, 90.0) }
-        let v: view J = d.docs[at].v
-        for i in 0..v.items().len() {
-            let t: view J = v.items()[i]
-            if seen.contains(t.s("id")) { continue }
-            seen.insert(t.o("id"), true)
-            if !hidden.is_empty() { let out: bool = false; for x in hidden { if x == t.s("incident_id") { out = true } }; if out { continue } }
-            let by: f64 = match q { "up_for_grabs" => waits_since(t), "escalated" => iso(t.o("escalated_at")), "mine" => { let r: f64 = release_at(t, u.now); if r > 0.0 { r } else { 9.0e12 - active_at(t) } }, _ => 0.0 }
-            rows.push(Spotted { doc: at, i, by })
-        }
-        next = v.o("next")
-        if next.is_empty() { break }
-        path = "$first${if first.contains("?") { if first.ends_with("?") { "" } else { "&" } } else { "?" }}cursor=${enc(next)}"
-        // A list that changed between its pages could lead back to one that was here already.
-        let again: bool = false
-        for x in been { if x == path { again = true } }
-        if again { break }
-        been.push(path.clone())
-    }
-    if q == "up_for_grabs" || q == "escalated" || q == "mine" { rows.sort_by() { (a: Spotted, b: Spotted) -> std.Ordering => if a.by < b.by { .Less } else if a.by > b.by { .Greater } else { .Equal } } }
-    let n: u64 = rows.len()
-    for i in 0..n { u.ticket_row(d, d.docs[rows[i].doc].v.items()[rows[i].i], i, n, q) }
-    if more {
-        if u.y < u.till + 900.0 { u.need(path, 90.0) }
-        u.gap(2.5)
-        if d.bad(path).is_empty() { u.ghosts(2, ROW) } else { u.gap(8.0); u.failed(d, path) }
-        // While a list loads again, what was scrolled to stays where it is.
-        let r: Roll = u.rolls[u.roll_of(u.page)]
-        if u.page != 0 { u.y = std.num.max(u.y, std.num.min(u.y0 + r.total - 20.0, u.till)) }
-    }
-    n
-}
-
-/// Whether any of the filters of the find sheet is set, besides the words.
-priv fn Ui.filtered(u: Ui) -> bool { for k in ["find.category", "find.source", "find.ownership", "find.tag", "find.language"] { if !u.get(k).is_empty() { return true } }; false }
-
-pub fn page_tickets(mut u: Ui, d: Data, p: Page) needs { Canvas } {
-    let l: Look = u.look
-    u.banner_title("Tickets")
-    let ty: f32 = u.top + 34.0
-    if u.knob(key("live"), I_BOT, u.w - 84.0, ty, 20.0, 21.0, 0, l.ink) { u.go("live", "") }
-    let narrowed: bool = u.filtered()
-    if u.knob(key("filter"), I_SLIDERS_HORIZONTAL, u.w - 36.0, ty, 20.0, 20.0, if narrowed { l.main } else { l.card }, if narrowed { l.on_main } else { l.ink }) { u.sheet("find", "") }
-    u.column()
-    u.y = u.from
-    u.search("find.q", "Subject, player or #number")
-    u.y += 10.0
-    if u.get("find.q") != u.get("find.sent") { if u.t - u.typed_at > 0.28 { u.set("find.sent", u.get("find.q").to_owned()) } else { u.moving = true } }
-    let words: str = u.get("find.sent").trim()
-    let q: str = u.pick("queue", if d.dev_only() { "escalated" } else { "up_for_grabs" })
-    let names: Vec<str> = []
-    let labels: Vec<str> = []
-    if d.dev_only() { names = ["escalated", "watching", "all"] } else { for x in QUEUES { names.push(x.clone()) } }
-    for x in names { labels.push(queue_label(x)) }
-    let at: str = if words.is_empty() { q.clone() } else { "" }
-    if u.chips("queue", names.view_of(), labels.view_of(), at) is .Some(x) { u.set("queue", x); u.set("find.q", ""); u.set("find.sent", ""); u.acts.push(.Blur); u.acts.push(.Keep); let r: u64 = u.roll_of(p.key); u.rolls[r].pos = 0.0 }
-    u.from = u.y + 4.0
-    u.begin(p.key)
-    let path: str = "/tickets${if words.is_empty() { queue_path(q) } else { "?" }}"
-    let more: str = query(["q", words.clone(), "category", u.get("find.category").to_owned(), "source", u.get("find.source").to_owned(), "ownership", u.get("find.ownership").to_owned(), "tag", u.get("find.tag").to_owned(), "language", u.get("find.language").to_owned()])
-    if !more.is_empty() {
-        let own: str = u.get("find.ownership").to_owned()
-        if !own.is_empty() && path.contains("ownership=") { path = "/tickets?status=${enc(OPEN_STATES)}" }
-        path = if path.ends_with("?") { "/tickets$more" } else { "$path&${more[1..]}" }
-    }
-    if path.ends_with("?") { path = "/tickets" }
-    u.gap(4.0)
-    let sub: str = if words.is_empty() { queue_hint(q) } else { "All tickets with “$words”" }
-    let _ = u.line(sub, u.x + 4.0, u.y + 9.0, u.wide - 8.0, 12.5, MED, l.dim)
-    u.gap(24.0)
-    let n: u64 = u.ticket_list(d, path, if words.is_empty() { q } else { "all" })
-    if n == 0 && d.has(path) {
-        if !words.is_empty() || narrowed { u.nothing(I_SEARCH, "Nothing found", "No ticket matches. Message text isn't searched.", INFO) }
-        else if q == "up_for_grabs" { u.nothing(I_CIRCLE_CHECK, "Nobody is waiting", "Every ticket has an owner.", GOOD) }
-        else { u.nothing(I_INBOX, "No tickets here", queue_empty(q), INFO) }
-    }
-    u.end()
-}
-priv fn queue_empty(q: str) -> str { match q { "mine" => "Tickets you claim or get assigned show up here.", "live" => "Frost isn't on any ticket.", "escalated" => "No ticket waits for a developer.", "watching" => "Watch a ticket to keep it here.", _ => "New ones show up by themselves." } }
-
 /// A round field for finding things, with a cross to empty it.
 pub fn Ui.search(mut u: Ui, name: str, hint: str) needs { Canvas } {
     let l: Look = u.look
@@ -304,30 +196,6 @@ pub fn Ui.search(mut u: Ui, name: str, hint: str) needs { Canvas } {
     let some: bool = !u.get(name).is_empty()
     u.words(name, hint, x + 47.0, y + (h - lead) / 2.0, w - 47.0 - (if some { 46.0 } else { 18.0 }), lead, 15.0, 1)
     if some && u.knob(key_s("empty", name), I_X, x + w - 24.0, y + h / 2.0, 16.0, 17.0, 0, l.dim) { u.acts.push(.Do { what: "empty", id: name.clone() }) }
-}
-
-/// What the find sheet asks for.
-pub fn sheet_find(mut u: Ui) needs { Canvas } {
-    u.sheet_title("Find tickets", "The words look through subjects, players and numbers, not messages.")
-    u.title("Channel")
-    if u.chips("f.source", ["", "discord", "ingame", "launcher", "panel"], ["Any", "Discord", "In game", "Launcher", "Panel"], u.get("find.source").to_owned()) is .Some(x) { u.set("find.source", x) }
-    u.title("Owner")
-    if u.chips("f.owner", ["", "up_for_grabs", "mine", "claimed", "assigned", "stale", "agent", "escalated"], ["Any", "Unassigned", "Me", "Claimed", "Assigned", "Stale", "Frost", "Escalated"], u.get("find.ownership").to_owned()) is .Some(x) { u.set("find.ownership", x) }
-    u.title("Category")
-    let names: Vec<str> = []
-    let words: Vec<str> = []
-    let on: Vec<bool> = []
-    for c in CATEGORIES { names.push(c.clone()); words.push(category_label(c)); on.push(u.get("find.category") == c) }
-    if u.tags("f.category", names.view_of(), words.view_of(), on.view_of()) is .Some(x) { u.set("find.category", if u.get("find.category") == x { "" } else { x }) }
-    u.gap(14.0)
-    u.field("find.tag", "Tag", "Any", 1)
-    u.gap(8.0)
-    u.field("find.language", "Language code", "Any, or one like en or de", 1)
-    u.gap(14.0)
-    let w: f32 = (u.wide - 8.0) / 2.0
-    if u.button(key("f.clear"), "Clear", .None, u.x, u.y, w, 50.0, GREY, false) { for k in ["find.q", "find.sent", "find.category", "find.source", "find.ownership", "find.tag", "find.language"] { u.set(k, "") }; u.acts.push(.Shut) }
-    if u.button(key("f.show"), "Show tickets", .None, u.x + w + 8.0, u.y, w, 50.0, FILLED, false) { u.acts.push(.Shut) }
-    u.gap(50.0)
 }
 
 /// The heading of a sheet.
@@ -348,7 +216,7 @@ pub fn page_live(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if u.chips("live.tab", ["working", "paused", "draft"], ["Working", "Paused", "Draft ready"], tab) is .Some(x) { u.set("live.tab", x) }
     u.from = u.y + 8.0
     u.begin(p.key)
-    let path: str = "/tickets${queue_path("live")}"
+    let path: str = queue_path("live")
     if u.waits(d, path, 30.0, 5, 118.0) {
         let shown: Vec<u64> = []
         let all: view Vec<J> = d.doc(path).items()
@@ -390,7 +258,7 @@ test "ticket words" {
     assert title_of(parsed("{\"subject\":\"???\",\"number\":7}")) == "Ticket #7"
     assert title_of(parsed("{\"subject\":\"Помогите\",\"number\":7}")) == "Помогите"
     assert obj(["a", "1", "b", quote("x\"y")]) == "{\"a\":1,\"b\":\"x\\\"y\"}"
-    assert queue_path("live") == "?ownership=agent&status=open%2Cpending%2Con_hold"
+    assert queue_path("live") == "/tickets?ownership=agent&status=open%2Cpending%2Con_hold"
     let t: J = parsed("{\"ownership\":\"up_for_grabs\",\"up_for_grabs_since\":\"2026-12-30T14:46:12Z\",\"handoff_reason\":\"upset\"}")
     assert waits_since(t) == 1798641972.0
     assert wait_tone(t, 5.0 * HOUR) == BAD

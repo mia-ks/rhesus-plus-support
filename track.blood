@@ -161,7 +161,7 @@ pub fn page_incident(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             u.gap(54.0)
         }
         let ts: view Vec<J> = x.l("tickets")
-        if !ts.is_empty() { u.title("Tickets"); for i in 0..ts.len() { u.ticket_row(d, ts[i], i, ts.len(), "") } }
+        if !ts.is_empty() { u.title("Tickets"); for i in 0..ts.len() { u.ticket_row(d, ts[i], i, ts.len(), "", "") } }
     }
     u.end()
 }

@@ -45,6 +45,8 @@ pub fn draw_layer(mut u: Ui, d: Data, s: Layer) needs { Canvas } {
     let id: str = s.id.clone()
     match s.name {
         "find" => sheet_find(mut u),
+        "sort" => sheet_sort(mut u),
+        "category" => sheet_category(mut u),
         "quick" => sheet_quick(mut u, d, id),
         "actions" => sheet_actions(mut u, d, id),
         "owner" => sheet_owner(mut u, d, id),

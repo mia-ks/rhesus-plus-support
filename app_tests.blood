@@ -161,7 +161,7 @@ fn ids(all: J, path: str, name: str) -> Vec<str> {
 }
 
 const PAGES: [str; 35] = ["home", "tickets", "feed", "more", "live", "ticket", "details", "file", "status", "notify", "theme", "clients", "incidents", "incident", "incident edit", "crashes", "crash", "issues", "issue", "builds", "reviews", "settings", "set agent", "set limits", "set health", "set projects", "set knowledge", "set notes", "set server", "set history", "macros", "macro", "rules", "rule", "stats"]
-const SHEETS: [str; 48] = ["find", "quick", "actions", "owner", "hand back", "resolve", "snooze", "escalate", "send", "macros", "message", "edit", "delete", "flag", "unsent", "link", "fields", "requests", "issue", "incident", "release watch", "split", "merge", "privacy", "block", "export", "erase", "attach", "share file", "sign out", "colour", "disconnect", "candidate", "incident fix", "incident close", "crash issue", "needs you", "issue drop", "build", "review", "frost mode", "limit", "project", "article", "macro drop", "rule drop", "stop frost", "rule macro"]
+const SHEETS: [str; 50] = ["find", "sort", "category", "quick", "actions", "owner", "hand back", "resolve", "snooze", "escalate", "send", "macros", "message", "edit", "delete", "flag", "unsent", "link", "fields", "requests", "issue", "incident", "release watch", "split", "merge", "privacy", "block", "export", "erase", "attach", "share file", "sign out", "colour", "disconnect", "candidate", "incident fix", "incident close", "crash issue", "needs you", "issue drop", "build", "review", "frost mode", "limit", "project", "article", "macro drop", "rule drop", "stop frost", "rule macro"]
 
 fn some_id(mut r: Mock, name: str) -> str {
     let (path, key) = match name {
@@ -316,5 +316,84 @@ test "the message box" {
             t_step(mut a, mut r, 0.1)
             t_put_away(mut a, mut r)
         }
+    }
+}
+
+/// A backend with `n` tickets, every fourth of them solved: 50 at a time, newest first, or the longest wait first.
+fn t_tickets(path: str, n: u64) -> str {
+    let out: str = ""
+    let sent: u64 = 0
+    let last: u64 = 0
+    let after: u64 = 0
+    let parts: Vec<str> = cut_list(path, "cursor=")
+    if parts.len() == 2 { after = u64_of(parts[1]) }
+    let waits: bool = path.contains("ownership=up_for_grabs")
+    for i in 1..=n {
+        // Those without an owner come lowest number first.
+        let k: u64 = if waits { i } else { n + 1 - i }
+        if after > 0 && (if waits { k <= after } else { k >= after }) { continue }
+        let done: bool = k % 4 == 0
+        if done != path.contains("resolved") { continue }
+        let what: str = if k % 3 == 0 { "crash" } else if k % 3 == 1 { "bug" } else { "other" }
+        if path.contains("category=") && !path.contains("category=$what") { continue }
+        if waits && k % 2 == 1 { continue }
+        if sent == 50 { return "{\"items\":[$out],\"next\":\"$last\"}" }
+        if sent > 0 { out.push(",") }
+        let minute: u64 = k * 37 % 60
+        let hour: u64 = k * 7 % 24
+        out.push("{\"id\":\"t$k\",\"number\":$k,\"category\":\"$what\",\"status\":\"${if done { "closed" } else { "open" }}\",\"ownership\":\"${if k % 2 == 0 { "up_for_grabs" } else { "claimed" }}\",\"last_activity_at\":\"2026-12-${10 + k % 20}T${10 + hour % 14}:${10 + minute % 50}:00Z\"}")
+        sent += 1
+        last = k
+    }
+    "{\"items\":[$out],\"next\":null}"
+}
+/// Answers what's asked for, one page after the other, and says how many tickets the list has at the end.
+fn t_fill(mut a: App, firsts: Vec<str>, q: str, s: str, whole: bool, free: bool, n: u64) -> Found {
+    let f: Found = a.ui.gather(a.d, firsts, q, s, whole, free)
+    for turn in 0..60 {
+        if f.more.is_empty() { break }
+        for p in f.more {
+            let v: J = parsed(t_tickets(p, n))
+            if a.d.find(p) is .Some(i) { a.d.docs[i].v = move v; a.d.docs[i].at = 1.0 } else { a.d.docs.push(Doc { path: p.clone(), v: move v, at: 1.0, busy: 0, stale: false, status: 200, bad: "", tries: 0, next: 0.0, seen: 0, rev: 0 }) }
+        }
+        f = a.ui.gather(a.d, firsts, q, s, whole, free)
+        t_in_order(f)
+    }
+    a.ui.needs.clear()
+    move f
+}
+fn t_in_order(f: Found) { for i in 1..std.num.max(f.rows.len(), 1) { assert f.rows[i - 1].by <= f.rows[i].by } }
+
+test "long ticket lists" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let n: u64 = 640
+        let a: App = t_start(411.0, true)
+        // Everything still open, by the last message.
+        let f: Found = t_fill(mut a, [queue_path("all")], "all", "quiet", true, false, n)
+        assert f.rows.len() == 480
+        for r in f.rows { assert !solved(a.d.docs[r.doc].v.items()[r.i]) }
+        assert active_at(a.d.docs[f.rows[0].doc].v.items()[f.rows[0].i]) < active_at(a.d.docs[f.rows[479].doc].v.items()[f.rows[479].i])
+        // The first page changed and leads to pages that aren't here yet: nothing goes missing meanwhile.
+        let .Some(at) = a.d.find(queue_path("all")) else { assert false; return }
+        a.d.docs[at].v.set("next", json_say("9999"))
+        let kept: Found = a.ui.gather(a.d, [queue_path("all")], "all", "quiet", true, false)
+        assert kept.rows.len() == 480
+        a.d.docs.clear()
+        // Two categories, page by page: the newest first across both.
+        let w: Wish = wish("all", false)
+        let two: Found = t_fill(mut a, [w.path("crash"), w.path("bug")], "all", "", false, false, n)
+        assert two.rows.len() == 320
+        for r in two.rows { assert a.d.docs[r.doc].v.items()[r.i].s("category") != "other" }
+        // Those waiting come the longest wait first, and the solved ones without an owner the newest first.
+        let free: Found = t_fill(mut a, [queue_path("up_for_grabs")], "up_for_grabs", "", false, false, n)
+        assert free.rows.len() == 160
+        let done: Wish = wish("up_for_grabs", true)
+        let gone: Found = t_fill(mut a, [done.path("")], "done", "new", false, done.free, n)
+        assert gone.rows.len() == 160
+        assert a.d.docs[gone.rows[0].doc].v.items()[gone.rows[0].i].n("number") == 640
+        // More than it loads: it says so.
+        let much: Found = t_fill(mut a, [queue_path("live")], "live", "quiet", true, false, 1600)
+        assert much.cut
+        assert much.rows.len() == 1000
     }
 }

@@ -130,7 +130,7 @@ pub fn page_details(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         let all: view Vec<J> = d.doc(others).items()
         for i in 0..all.len() { if all[i].s("contact_id") == t.s("contact_id") && all[i].s("id") != id { rows.push(i) } }
         if !rows.is_empty() { u.title("Their other tickets") }
-        for i in 0..rows.len() { u.ticket_row(d, all[rows[i]], i, rows.len(), "all") }
+        for i in 0..rows.len() { u.ticket_row(d, all[rows[i]], i, rows.len(), "all", "") }
     }
     if t.b("can_manage") {
         u.title("Filed under")

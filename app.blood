@@ -88,6 +88,7 @@ pub fn App.open(mut a: App, server: str, settings: str, session: str, drafts: st
     let tab: str = a.settings.s("tab").to_owned()
     if tab == "tickets" || tab == "feed" { a.tab = move tab }
     if !a.settings.s("queue").is_empty() { a.ui.set("queue", a.settings.s("queue").to_owned()) }
+    a.ui.set("sort", a.settings.s("sort").to_owned())
     let d: J = parsed(drafts)
     for i in 0..d.keys.len() { a.ui.set("say:${d.keys[i]}", d.kids[i].text) }
     a.relook()
@@ -130,6 +131,7 @@ pub fn App.keep(mut a: App) {
     a.settings.set("theme", a.ui.theme.clone())
     a.settings.set("tab", json_say(a.tab))
     a.settings.set("queue", json_say(a.ui.get("queue").to_owned()))
+    a.settings.set("sort", json_say(a.ui.get("sort").to_owned()))
     a.out.push(.Keep { key: "settings", value: a.settings.write() })
 }
 fn App.keep_drafts(mut a: App) {

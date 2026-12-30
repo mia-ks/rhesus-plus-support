@@ -145,6 +145,12 @@ def fill():
             t["resolution"] = "answered"
     for i in range(17, 75):
         make(i, "claimed", status="resolved", age=1000 + i * 90, assignee=5 + i % 3)["resolution"] = "fixed"
+    # Enough for a few pages, some of them solved without ever having had an owner or by whoever is signed in.
+    for i in range(75, 215):
+        age = 30 + (i * 7919) % 20000
+        if i % 5 == 0: make(i, "up_for_grabs", status=["resolved", "closed"][i % 2], age=age)["resolution"] = "answered"
+        elif i % 11 == 0: make(i, "claimed", status="closed", age=age, assignee=ME)["resolution"] = "fixed"
+        else: make(i, "claimed", status=["open", "pending", "on_hold"][i % 3], age=age, assignee=5 + i % 3)
 
 
 fill()
@@ -398,10 +404,9 @@ class H(BaseHTTPRequestHandler):
         own, st = q.get("ownership"), q.get("status", "").split(",") if q.get("status") else None
         out = []
         for t in tickets.values():
-            if own == "mine" and (t["assignee_id"] != ME or t["status"] in ("resolved", "closed")): continue
+            if own == "mine" and (t["assignee_id"] != ME or t["ownership"] == "agent"): continue
             if own == "escalated" and not t["escalated_at"]: continue
             if own not in (None, "mine", "escalated") and t["ownership"] != own: continue
-            if own == "up_for_grabs" and t["status"] in ("resolved", "closed"): continue
             if st and t["status"] not in st: continue
             if q.get("watching") and not extra[t["id"]]["watching"]: continue
             if q.get("category") and t["category"] != q["category"]: continue
@@ -409,9 +414,13 @@ class H(BaseHTTPRequestHandler):
             w = q.get("q", "").lower().lstrip("#")
             if w and w not in t["subject"].lower() and w not in t["contact_name"].lower() and w != str(t["number"]): continue
             out.append(t)
-        out.sort(key=lambda t: t["last_activity_at"], reverse=True)
-        at = int(q.get("cursor") or 0)
-        self.send(dict(items=out[at:at + 25], next=str(at + 25) if len(out) > at + 25 else None))
+        # Newest ticket first, unless it's the ones without an owner or the escalated ones. Closed ones come along unless `status` says otherwise.
+        by = "up_for_grabs_since" if own == "up_for_grabs" else "escalated_at" if q.get("sort") == "escalated" else None
+        place = (lambda t: (t[by] or t["created_at"], t["number"])) if by else (lambda t: (-t["number"],))
+        out.sort(key=place)
+        if q.get("cursor"): out = [t for t in out if place(t) > (tuple([q["cursor"].split("_")[0], int(q["cursor"].split("_")[1])]) if by else (-int(q["cursor"]),))]
+        more, out = len(out) > 50, out[:50]
+        self.send(dict(items=out, next=(f"{place(out[-1])[0]}_{out[-1]['number']}" if by else str(out[-1]["number"])) if more else None, incident_hidden=0))
 
     def ticket(self, m, t, part, b, raw):
         x = extra[t["id"]]
@@ -500,8 +509,10 @@ def dump(port, name):
         try: return json.loads(raw)
         except ValueError: return None
     get("/v1/me", "/v1/me"); get("/v1/oauth/grants", "/v1/oauth/grants")
-    for p in ["/me/status", "/me/notifications", "/me/public-name", "/tickets", "/feed", "/staff", "/projects", "/macros", "/rules", "/stats", "/incidents", "/crashes", "/issues", "/needs-you", "/test-builds",
+    for p in ["/me/status", "/me/notifications", "/me/public-name", "/feed", "/staff", "/projects", "/macros", "/rules", "/stats", "/incidents", "/crashes", "/issues", "/needs-you", "/test-builds",
               "/reviews", "/agent/incident-candidates", "/agent/kb-gaps", "/link-approvals", "/agent/settings", "/agent/status", "/settings/history", "/kb/articles", "/release-notes", "/pointer/settings", "/discord/server", "/panel"]: get(p)
+    # The first tickets are the ones with something of everything in them.
+    get("/tickets", "/v1/admin/support/tickets?cursor=525")
     for i, t in enumerate(list(tickets.values())[:18]):
         x = get("/tickets/" + t["id"]); get("/tickets/" + t["id"] + "/suggestions")
         for f in extra[t["id"]]["attachments"]: get(f"/attachments/{f['id']}/content")
