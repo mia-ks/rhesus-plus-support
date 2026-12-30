@@ -24,6 +24,7 @@ pub extern service Jni {
     @indirect fn text_out(f: u64, env: u64, s: u64, at: i32, n: i32, @ptr mut out: [u16]);
     @indirect fn array(f: u64, env: u64, n: i32) -> u64;
     @indirect fn objects(f: u64, env: u64, n: i32, cls: u64, first: u64) -> u64;
+    @indirect fn object_out(f: u64, env: u64, a: u64, i: i32) -> u64;
     @indirect fn object_in(f: u64, env: u64, a: u64, i: i32, o: u64);
     @indirect fn floats_in(f: u64, env: u64, a: u64, at: i32, n: i32, @ptr v: [f32]);
     @indirect fn bytes_in(f: u64, env: u64, a: u64, at: i32, n: i32, @ptr v: [u8]);
@@ -63,6 +64,7 @@ priv const NEW_STRING: u64 = 163
 priv const STRING_LENGTH: u64 = 164
 priv const ARRAY_LENGTH: u64 = 171
 priv const NEW_OBJECTS: u64 = 172
+priv const GET_OBJECT_IN: u64 = 173
 priv const SET_OBJECT_IN: u64 = 174
 priv const NEW_BYTES: u64 = 176
 priv const NEW_FLOATS: u64 = 181
@@ -287,6 +289,8 @@ pub fn j_all(env: u64, a: u64) -> Vec<u8> needs { Jni, std.Unsafe } {
     j_take(env, a, j_len(env, a), mut out)
     out
 }
+/// One of the objects in an array.
+pub fn j_item(env: u64, a: u64, i: i32) -> u64 needs { Jni, std.Unsafe } { Jni.object_out(slot(env, GET_OBJECT_IN), env, a, i) }
 /// A Java array of texts.
 pub fn j_texts(env: u64, v: Vec<str>) -> u64 needs { Jni, std.Unsafe } {
     let c: u64 = j_class(env, c"java/lang/String")

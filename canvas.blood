@@ -10,6 +10,8 @@ pub service Canvas {
     fn frame(x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, color: u32);
     /// A two-stop gradient box from the top down.
     fn grad(x: f32, y: f32, w: f32, h: f32, r: f32, c0: u32, c1: u32);
+    /// The same from left to right, with square corners.
+    fn fade(x: f32, y: f32, w: f32, h: f32, c0: u32, c1: u32);
     /// `x0, y0, x1, y1, ..`. A `width` of 0 fills the polygon.
     fn path(pts: [f32], width: f32, color: u32);
     /// `y` is the baseline. `align`: 0 left, 1 centre, 2 right.
@@ -18,6 +20,8 @@ pub service Canvas {
     fn icon(id: u32, x: f32, y: f32, size: f32, color: u32);
     /// A picture that was loaded, filling the box, cut to rounded corners.
     fn image(id: u64, x: f32, y: f32, w: f32, h: f32, r: f32);
+    /// The frame the open video is at, filling the box.
+    fn film(x: f32, y: f32, w: f32, h: f32);
     fn clip(x: f32, y: f32, w: f32, h: f32);
     /// Everything until `unclip` is `alpha` see-through, scaled by `k` around a point.
     fn group(x: f32, y: f32, w: f32, h: f32, alpha: f32, k: f32);

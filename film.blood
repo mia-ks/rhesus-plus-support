@@ -1,0 +1,248 @@
+/// Videos: a still of theirs in the conversation, and played inside the app. Android's own player puts
+/// its frames where `Canvas.film` draws them from, so what's around them is drawn like everything else.
+namespace support
+
+/// The video that's open. What it is comes from the page, how far it is from the player.
+pub struct Film {
+    /// The number of the file, or nothing while no video is open.
+    id: str
+    /// The player has it. `seen`: and gave a first frame.
+    ready: bool
+    seen: bool
+    bad: bool
+    playing: bool
+    ended: bool
+    sound: bool
+    at: f64
+    long: f64
+    w: f32
+    h: f32
+    /// Where the finger holds the line at the bottom, or -1.
+    held: f32
+    asked: f64
+    /// When the buttons were last called for, and until when frames are looked for while it stands still.
+    shown: f64
+    until: f64
+}
+pub fn no_film() -> Film { Film { id: "", ready: false, seen: false, bad: false, playing: false, ended: false, sound: false, at: 0.0, long: 0.0, w: 0.0, h: 0.0, held: -1.0, asked: 0.0, shown: 0.0, until: 0.0 } }
+
+/// What the player is told.
+pub const F_OPEN: u64 = 1
+pub const F_PLAY: u64 = 2
+pub const F_PAUSE: u64 = 3
+pub const F_SEEK: u64 = 4
+pub const F_SOUND: u64 = 5
+pub const F_CLOSE: u64 = 6
+
+/// The still of a video goes the way pictures do, with this in front of its address.
+pub const FILM: str = "film:"
+/// Bigger ones only load when they're opened.
+pub const FILM_SMALL: i64 = 25_000_000
+
+pub fn is_video(f: J) -> bool {
+    if f.s("content_type").starts_with("video/") { return true }
+    is_film_name(f.o("file_name"))
+}
+/// The name a video has while it's kept on the phone.
+pub fn film_name(at: str) -> str { "v${key(at)}" }
+
+priv const PICTURES: [str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+/// The name of the picture or video a link to Discord's own files leads to, or nothing.
+pub fn media_name(url: str) -> str {
+    if !url.starts_with("https://cdn.discordapp.com/") && !url.starts_with("https://media.discordapp.net/") { return "" }
+    let path: str = upto(upto(url, "?"), "#")
+    let name: str = path.clone()
+    while past(name, "/") is .Some(x) { name = x }
+    let n: str = name.lower()
+    for e in PICTURES { if n.ends_with(e) { return name } }
+    if is_film_name(n) { name } else { "" }
+}
+fn is_film_name(s: str) -> bool { let n: str = s.lower(); for e in [".mp4", ".mov", ".webm", ".m4v", ".mkv"] { if n.ends_with(e) { return true } }; false }
+/// The bare links of that kind in a text, each once. Those behind other words stay links.
+pub fn media_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !text.contains("discordapp.") { return out }
+    for b in inline(text, false) {
+        if b.kind != LINK || b.text != b.url || media_name(b.url).is_empty() { continue }
+        let had: bool = false
+        for o in out { if o == b.url { had = true } }
+        if !had && out.len() < 10 { out.push(b.url.clone()) }
+    }
+    out
+}
+
+/// `0:07` and `12:30`
+pub fn clock_of(secs: f64) -> str { let s: i64 = std.num.max(0, secs.to_i64()); "${s / 60}:${two(s % 60)}" }
+
+// ── what the app does with it ───────────────────────────────────────────────────────────────
+
+fn App.film_do(mut a: App, what: str, id: str) {
+    a.ui.film.until = a.ui.t + 1.5
+    match what {
+        "open" => {
+            let sound: bool = a.settings.b("video_sound")
+            a.ui.film = no_film()
+            a.ui.film.id = id.clone()
+            a.ui.film.sound = sound
+            a.ui.film.until = a.ui.t + 8.0
+            a.ui.film.shown = a.ui.t
+            a.out.push(.Film { what: F_OPEN, id: id.clone(), v: if sound { 1.0 } else { 0.0 } })
+        },
+        "play" => { a.ui.film.playing = true; a.ui.film.ended = false; a.ui.film.shown = a.ui.t; a.out.push(.Film { what: F_PLAY, id: "", v: 0.0 }) },
+        "pause" => { a.ui.film.playing = false; a.out.push(.Film { what: F_PAUSE, id: "", v: 0.0 }) },
+        "seek" => { a.ui.film.ended = false; a.ui.film.asked = a.ui.t; a.ui.film.shown = a.ui.t; a.ui.film.at = std.num.parse_f64(id) ?? 0.0; a.out.push(.Film { what: F_SEEK, id: "", v: a.ui.film.at }) },
+        "sound" => {
+            a.ui.film.sound = !a.ui.film.sound
+            a.ui.film.shown = a.ui.t
+            a.settings.set("video_sound", json_flag(a.ui.film.sound))
+            a.keep()
+            a.out.push(.Film { what: F_SOUND, id: "", v: if a.ui.film.sound { 1.0 } else { 0.0 } })
+        },
+        _ => { if !a.ui.film.id.is_empty() { a.ui.film = no_film(); a.out.push(.Film { what: F_CLOSE, id: "", v: 0.0 }) } },
+    }
+    a.dirty = true
+}
+/// Ends it once its page is gone, and holds it while that goes.
+fn App.film_watch(mut a: App) {
+    if a.ui.film.id.is_empty() { return }
+    let (there, going) = (false, false)
+    for s in a.sheets { if s.name == "picture" { let (_, f) = halves(s.id); if f == a.ui.film.id { there = true; going = s.leaving } } }
+    if !there { a.film_do("close", "") } else if going && a.ui.film.playing { a.film_do("pause", "") }
+}
+/// The player has the video, or can't play it.
+pub fn App.film_ready(mut a: App, id: str, w: f64, h: f64, long: f64) {
+    if a.ui.film.id != id { return }
+    a.dirty = true
+    if w <= 0.0 || h <= 0.0 { a.ui.film.bad = true; a.ui.film.ready = false; a.ui.film.playing = false; return }
+    a.ui.film.ready = true
+    a.ui.film.playing = true
+    a.ui.film.w = w.to_f32()
+    a.ui.film.h = h.to_f32()
+    a.ui.film.long = long
+}
+/// Where the player is, before a frame is drawn.
+pub fn App.film_now(mut a: App, at: f64, playing: bool, seen: bool) {
+    if seen { a.ui.film.seen = true }
+    // Right after a jump it still says where it was.
+    if a.ui.film.held < 0.0 && a.ui.t - a.ui.film.asked > 0.4 { a.ui.film.at = at }
+    if a.ui.film.playing && !playing && a.ui.film.long > 0.0 && at >= a.ui.film.long - 0.4 { a.ui.film.playing = false; a.ui.film.ended = true; a.ui.film.at = a.ui.film.long; a.ui.film.until = a.ui.t + 1.0 }
+}
+
+// ── the page ────────────────────────────────────────────────────────────────────────────────
+
+/// A video over the whole screen. Two fingers make it bigger, a tap shows or hides the buttons.
+fn draw_film(mut u: Ui, d: Data, s: Layer, f: J, fid: str, name: str) needs { Canvas } {
+    let white: u32 = 0xFFFFFFFF
+    let (pic, pw, ph, bad) = u.photo(d, "$FILM${file_path(fid)}")
+    Canvas.rect(0.0, 0.0, u.w, u.h, 0.0, faint(0x000000FF, s.k))
+    u.spot(key_n("pan", s.key), ZOOM, 0.0, 0.0, u.w, u.h)
+    let hit: bool = u.tap(key_n("film", s.key), 0.0, 0.0, u.w, u.h)
+    // The still comes once the file is here, and the player can open it then.
+    if pic != 0 && u.film.id != fid && !s.leaving { u.acts.push(.Do { what: "film open", id: fid.clone() }) }
+    let mine: bool = u.film.id == fid
+    let broken: bool = bad || mine && u.film.bad
+    let on: bool = mine && u.film.ready
+    let (vw, vh) = if on { (u.film.w, u.film.h) } else { (pw, ph) }
+    if vw > 0.0 && vh > 0.0 && pic != 0 {
+        let k: f32 = std.num.min(u.w / vw, (u.h - u.top - u.bottom - 20.0) / vh)
+        let (w, h) = (vw * k, vh * k)
+        let z: f32 = u.f.zoom
+        let mx: f32 = std.num.max(0.0, (w * z - u.w) / 2.0)
+        let my: f32 = std.num.max(0.0, (h * z - u.h) / 2.0)
+        u.f.zx = std.num.clamp(u.f.zx, -mx, mx)
+        u.f.zy = std.num.clamp(u.f.zy, -my, my)
+        let grow: f32 = z * (0.92 + 0.08 * s.k)
+        let (x, y) = (u.w / 2.0 + u.f.zx - w * grow / 2.0, u.h / 2.0 + u.f.zy - h * grow / 2.0)
+        if on && u.film.seen { Canvas.film(x, y, w * grow, h * grow) } else { Canvas.image(pic, x, y, w * grow, h * grow, 0.0) }
+    }
+    let show: bool = !on || !u.film.playing || u.film.held >= 0.0 || u.t - u.film.shown < 2.6
+    if hit && on { u.film.shown = if show && u.film.playing { 0.0 } else { u.t }; u.moving = true }
+    let k: f32 = s.k * u.ease(key_n("film.show", s.key), if show { 1.0 } else { 0.0 }, 16.0)
+    if mine && (u.film.playing || u.t < u.film.until) { u.moving = true }
+    let cy: f32 = u.h / 2.0
+    if broken {
+        u.mid("This video can't be played here.", u.w / 2.0, cy - 8.0, 15.0, MED, MID, white)
+        u.mid(if bad && !d.photo_why("$FILM${file_path(fid)}").is_empty() { d.photo_why("$FILM${file_path(fid)}") } else { "The download button at the top saves it." }, u.w / 2.0, cy + 16.0, 13.0, REG, MID, faint(white, 0.7))
+    } else if !on {
+        u.spin(u.w / 2.0, cy, 13.0, 3.0, white)
+        if pic == 0 && f.n("size_bytes") > 0 { u.mid("Loading ${size_text(f.n("size_bytes"))}", u.w / 2.0, cy + 36.0, 13.0, REG, MID, faint(white, 0.7)) }
+    }
+    if k > 0.01 {
+        let y: f32 = u.top + 30.0
+        Canvas.grad(0.0, 0.0, u.w, y + 50.0, 0.0, faint(0x000000FF, 0.6 * k), 0x00000000)
+        let _ = u.line(name, 62.0, y, u.w - 130.0, 15.0, SEMI, faint(white, k))
+        if u.knob(key("pc.save"), I_DOWNLOAD, u.w - 32.0, y, 20.0, 21.0, faint(0x000000FF, 0.4 * k), faint(white, k)) { u.acts.push(.File { ready: false, parts: [file_path(fid), name.clone(), if f.s("content_type").is_empty() { "video/mp4" } else { f.o("content_type") }] }) }
+        if u.knob(key("pc.x"), I_X, 32.0, y, 20.0, 22.0, faint(0x000000FF, 0.4 * k), faint(white, k)) { u.acts.push(.Shut) }
+        if on && !broken { u.film_buttons(k, show) }
+    }
+}
+
+priv fn Ui.film_buttons(mut u: Ui, k: f32, show: bool) needs { Canvas } {
+    let white: u32 = faint(0xFFFFFFFF, k)
+    let playing: bool = u.film.playing
+    let ended: bool = u.film.ended
+    let y: f32 = u.h - u.bottom - 40.0
+    Canvas.grad(0.0, y - 60.0, u.w, u.h - y + 60.0, 0.0, 0x00000000, faint(0x000000FF, 0.7 * k))
+    // While they fade they can't be pressed.
+    let was: bool = u.live
+    if !show { u.live = false }
+    let go: str = if playing { "film pause" } else { "film play" }
+    if u.knob(key("fm.go"), if playing { I_PAUSE } else if ended { I_ROTATE_CCW } else { I_PLAY }, u.w / 2.0, u.h / 2.0, 28.0, 34.0, faint(0x000000FF, 0.5 * k), white) { u.acts.push(.Do { what: go, id: "" }) }
+    if u.knob(key("fm.sound"), if u.film.sound { I_VOLUME_2 } else { I_VOLUME_X }, u.w - 32.0, y, 20.0, 21.0, 0, white) { u.acts.push(.Do { what: "film sound", id: "" }) }
+    let long: f64 = std.num.max(u.film.long, 0.1)
+    let at: f64 = if u.film.held >= 0.0 { u.film.held.to_f64() * long } else { std.num.min(u.film.at, long) }
+    let tw: f32 = u.width(clock_of(long), 13.0, SEMI) + 4.0
+    u.mid(clock_of(at), 18.0, y, 13.0, SEMI, LEFT, white)
+    u.mid(clock_of(long), u.w - 62.0, y, 13.0, SEMI, RIGHT, white)
+    let x: f32 = 18.0 + tw + 14.0
+    let w: f32 = u.w - 62.0 - tw - 14.0 - x
+    let side: u64 = key("fm.side")
+    u.spot(side, SIDE, x - 12.0, y - 24.0, w + 24.0, 48.0)
+    let hit: bool = u.tap(key("fm.line"), x - 12.0, y - 24.0, w + 24.0, 48.0)
+    let held: bool = u.f.drag == side && u.f.down
+    let part: f32 = std.num.clamp((at / long).to_f32(), 0.0, 1.0)
+    Canvas.rect(x, y - 2.0, w, 4.0, 2.0, faint(white, 0.35))
+    Canvas.rect(x, y - 2.0, w * part, 4.0, 2.0, white)
+    let r: f32 = 7.0 + 3.0 * u.ease(key("fm.knob"), if held { 1.0 } else { 0.0 }, 22.0)
+    Canvas.rect(x + w * part - r, y - r, r * 2.0, r * 2.0, r, white)
+    if held {
+        u.film.held = std.num.clamp((u.f.x - x) / w, 0.0, 1.0)
+        u.film.shown = u.t
+        // The picture follows the finger, as fast as the player can.
+        if u.t - u.film.asked > 0.12 && std.f64.abs(u.film.held.to_f64() * long - u.film.at) > 0.08 { u.acts.push(.Do { what: "film seek", id: "${u.film.held.to_f64() * long}" }) }
+    } else if u.film.held >= 0.0 {
+        u.acts.push(.Do { what: "film seek", id: "${u.film.held.to_f64() * long}" })
+        u.film.held = -1.0
+    } else if hit { u.acts.push(.Do { what: "film seek", id: "${std.num.clamp((u.f.at_x - x) / w, 0.0, 1.0).to_f64() * long}" }) }
+    u.live = was
+}
+
+test "videos" {
+    assert is_video(parsed("{\"file_name\":\"a.MP4\",\"kind\":\"screenshot\"}"))
+    assert is_video(parsed("{\"file_name\":\"a\",\"content_type\":\"video/webm\"}"))
+    assert !is_video(parsed("{\"file_name\":\"a.png\",\"content_type\":\"image/png\"}"))
+    assert !is_image(parsed("{\"file_name\":\"a.mp4\",\"kind\":\"screenshot\",\"content_type\":\"video/mp4\"}"))
+    assert film_name("a") != film_name("b")
+    let link: str = "https://cdn.discordapp.com/attachments/1/2/shot%201.PNG?ex=ab&is=c"
+    assert media_name(link) == "shot%201.PNG"
+    assert media_name("https://cdn.discordapp.com.evil.example/a.png") == ""
+    assert media_name("https://cdn.discordapp.com/a.zip") == ""
+    assert media_of("look $link and **$link** [x](https://cdn.discordapp.com/b.png)").len() == 1
+    assert file_path(link) == link
+    assert clock_of(7.9) == "0:07"
+    assert clock_of(750.0) == "12:30"
+    let a: App = App.new(0.0, 0.0)
+    a.sheets.push(Layer { name: "picture", id: "t/v1", key: 5, k: 1.0, leaving: false })
+    a.film_do("open", "v1")
+    a.film_ready("v1", 640.0, 360.0, 10.0)
+    assert a.ui.film.playing
+    a.film_now(9.9, false, true)
+    assert a.ui.film.ended && !a.ui.film.playing
+    a.film_do("play", "")
+    a.sheets[0].leaving = true
+    a.film_watch()
+    assert !a.ui.film.playing && !a.ui.film.id.is_empty()
+    a.sheets.clear()
+    a.film_watch()
+    assert a.ui.film.id.is_empty()
+}

@@ -55,11 +55,101 @@ SUBJECTS = [
     ("Settings reset every time I restart", "bug", "oneconfig"), ("Feature idea: per-server HUD layouts", "feature_request", "oneconfig"),
     ("Black screen with shaders on", "bug", "oneconfig"), ("Emotes don't play for other people", "cosmetics_store", "polyplus"),
 ]
+MODS = "Removed mods (2):\n\tblur-6.3.1.jar\n\tmapwriter-0.18.0.jar\nExternal mods (6):\n\tkrypton 0.2.8 (krypton-0.2.8.jar)\n\tlanternlight 2.4.0+1.21.11 (lanternlight-fabric-2.4.0+1.21.11.jar)\n\tpaperdoll 1.0.3 (paperdoll-1.0.3.jar)\n\tquickstack 3.1.0 (quickstack-3.1.0.jar)\n\tweatherglass 0.9.1 (weatherglass-0.9.1.jar)\n\tmapwriter 0.19.2 (mapwriter-0.19.2.jar)"
+CRASH = """---- Minecraft Crash Report ----
+// Oops.
+
+Time: 2026-12-30 12:41:02
+Description: Rendering screen
+
+java.lang.NullPointerException: Cannot invoke "org.polyfrost.example.Page.draw()" because "this.page" is null
+\tat knot//org.polyfrost.example.ConfigScreen.render(ConfigScreen.java:214)
+\tat knot//org.example.krypton.ScreenHook.handler$abc000$krypton$onRender(ScreenHook.java:31)
+\tat knot//net.minecraft.client.gui.screens.Screen.renderWithTooltip(Screen.java:118)
+\tat knot//net.minecraft.client.Minecraft.runTick(Minecraft.java:1187)
+\tat java.base/java.lang.Thread.run(Thread.java:1583)
+Caused by: java.lang.IllegalStateException: page was closed twice
+\tat knot//org.polyfrost.example.Page.close(Page.java:88)
+\t... 12 more
+
+
+A detailed walkthrough of the error, its code path and all known details is as follows:
+---------------------------------------------------------------------------------------
+
+-- System Details --
+Details:
+\tMinecraft Version: 1.21.11
+\tOperating System: Windows 11 (amd64) version 10.0
+\tJava Version: 25.0.5.1, Microsoft
+\tMemory: 349061144 bytes (332 MiB) / 2380267520 bytes (2270 MiB) up to 4294967296 bytes (4096 MiB)
+\tProcessor Name: Example CPU 7 5800
+\tMicroarchitecture: Example 4
+\tSuspected Mods: OneConfig (oneconfig), Krypton (krypton), Minecraft (minecraft)"""
+LAUNCHER = """2026-12-30T11:04:41.367120Z  INFO oneclient_core::logger: OneClient v2.16.1 (release) on windows x86_64
+2026-12-30T11:04:42.102120Z  INFO oneclient_java::platform: detected the native CPU architecture arch=X86_64 built_for=X86_64
+2026-12-30T11:04:42.102120Z  INFO oneclient_core::gpu: Considering Vulkan GPU gpu="Example GX 4070" device_type=DiscreteGpu
+2026-12-30T11:05:08.372598Z  INFO launch_cluster_with{\x1b[3mcluster_id\x1b[0m\x1b[2m=\x1b[0m12}: oneclient_core::game::launch: spawning minecraft process cluster_id=12 java=C:\\java\\javaw.exe jvm_args=29 mc_args=25 cwd=C:\\OneClient\\clusters\\Main world
+2026-12-30T11:05:11.839479Z  WARN oneclient_core::content: no compatible version for dependency dep=lanternlight
+2026-12-30T11:12:20.839479Z  INFO oneclient_core::game::session: game exited cluster_id=12 played_secs=428 outcome="exit code 1"
+2026-12-30T11:12:21.039479Z ERROR oneclient_core::sync: could not upload the crash report error=timed out
+"""
 LOG = "\n".join(
-    [f"[12:{i // 60 % 60:02d}:{i % 60:02d}] [Render thread/{'WARN' if i % 17 == 0 else 'INFO'}]: (Minecraft) Loaded chunk section {i} with {i * 7 % 300} quads and {i * 13 % 90} block entities in region r.{i % 9}.{i % 5}" for i in range(2400)]
-    + ["[12:41:02] [Render thread/ERROR]: Unreported exception thrown!", "java.lang.NullPointerException: Cannot invoke \"org.polyfrost.example.Page.draw()\" because \"this.page\" is null",
-       "\tat org.polyfrost.example.ConfigScreen.render(ConfigScreen.java:214)", "\tat net.minecraft.client.Minecraft.runTick(Minecraft.java:1187)", "Caused by: java.lang.IllegalStateException: page was closed twice", "\t... 12 more"]
+    ["[12:00:00] [main/INFO]: Loading Minecraft 1.21.11 with Fabric Loader 0.20.1", "[12:00:00] [main/INFO]: Loading 87 mods:", "\t- krypton 0.2.8", "\t- oneconfig 1.4.30",
+     "[12:00:09] [Render thread/INFO]: GPU: Example GX 4070 (Vulkan 1.4)", "[12:00:10] [Worker-3/INFO]: OneClient modpack v2.0.774 (Minecraft 1.21.11)", MODS,
+     "[12:00:12] [Render thread/ERROR]: Couldn't parse data file example:advancement/a", "[12:00:12] [Render thread/ERROR]: Couldn't parse data file example:advancement/b"]
+    + [f"[12:{i // 60 % 60:02d}:{i % 60:02d}] [Render thread/{'WARN' if i % 17 == 0 else 'INFO'}]: (Minecraft) Loaded chunk section {i} with {i * 7 % 300} quads and {i * 13 % 90} block entities in region r.{i % 9}.{i % 5}" for i in range(2400)]
+    + ["[12:40:31] [Render thread/ERROR]: Failed to load model example:item/lantern.json", "java.lang.IllegalStateException: zip file closed", "[12:40:31] [Render thread/ERROR]: Failed to load model example:item/torch.json", "java.lang.IllegalStateException: zip file closed", "[12:41:02] [Render thread/ERROR]: Unreported exception thrown!", "java.lang.NullPointerException: Cannot invoke \"org.polyfrost.example.Page.draw()\" because \"this.page\" is null",
+       "\tat org.polyfrost.example.ConfigScreen.render(ConfigScreen.java:214)", "\tat net.minecraft.client.Minecraft.runTick(Minecraft.java:1187)", "Caused by: java.lang.IllegalStateException: page was closed twice", "\t... 12 more", CRASH, "[12:41:03] [Render thread/ERROR]: Minecraft ran into a problem! Report saved to: crash-reports/crash-2026-12-30_12.41.02-client.txt"]
 )
+
+
+def pb(n, v):
+    """One protobuf field: whole numbers, floats as doubles, lists of either packed, and text or messages by their bytes."""
+    def vi(x):
+        out = b""
+        while x > 127: out += bytes([x & 127 | 128]); x >>= 7
+        return out + bytes([x])
+    if isinstance(v, bool): v = int(v)
+    if isinstance(v, int): return vi(n << 3) + vi(v)
+    if isinstance(v, float): return vi(n << 3 | 1) + struct.pack("<d", v)
+    if isinstance(v, str): v = v.encode()
+    if isinstance(v, list): v = b"".join(struct.pack("<d", x) if isinstance(x, float) else vi(x) for x in v)
+    return vi(n << 3 | 2) + vi(len(v)) + v
+
+
+def spark():
+    """A made-up profile of a client with two mods, one of them slow, on a computer whose memory is full."""
+    def tree(name, total, spec):
+        nodes = []
+        def add(cls, method, t, *kids):
+            refs = [add(*k) for k in kids]
+            nodes.append(pb(3, cls) + pb(4, method) + pb(6, 10 + len(nodes)) + pb(8, [t * total * .4, t * total * .6]) + (pb(9, refs) if refs else b""))
+            return len(nodes) - 1
+        roots = [add(*s) for s in spec]
+        return pb(2, pb(1, name) + b"".join(pb(3, n) for n in nodes) + pb(4, [total * .4, total * .6]) + pb(5, roots))
+    mc, ex, kr = "net.minecraft.client.", "org.polyfrost.example.", "org.example.krypton."
+    main = tree("Render thread", 90000.0, [("java.lang.Thread", "run", 1.0, (mc + "Minecraft", "run", 1.0, (mc + "Minecraft", "runTick", 1.0,
+        (mc + "renderer.GameRenderer", "render", .82,
+            (mc + "renderer.GameRenderer", "wrapOperation$abc000$krypton$renderSlower", .46, (kr + "Lanterns", "update", .44, ("java.util.HashMap", "getNode", .2), (kr + "Light", "spread", .21))),
+            (mc + "gui.Gui", "render", .22, (ex + "Hud", "draw", .17, (ex + "Text", "measure", .11)), (mc + "gui.Font", "draw", .04)),
+            (mc + "renderer.LevelRenderer", "renderEntities", .12)),
+        ("com.mojang.blaze3d.systems.RenderSystem", "flipFrame", .14, ("org.lwjgl.glfw.GLFW", "glfwSwapBuffers", .13)), (mc + "Minecraft", "tick", .03))))])
+    idle = tree("Example worker (x4)", 360000.0, [("java.lang.Thread", "run", 1.0, ("jdk.internal.misc.Unsafe", "park", .7), (ex + "Mesh", "build", .3))])
+    start = int(time.time() * 1000) - 7_200_000
+    gb = 1 << 30
+    roll = lambda *x: b"".join(pb(i + 1, float(v)) for i, v in enumerate(x))
+    plat = pb(1, pb(1, pb(1, int(3.7 * gb)) + pb(2, 4 * gb) + pb(4, 4 * gb))) + pb(3, 900000) + pb(4, roll(17.1, 18.9, 19.4) + pb(4, 20)) + pb(5, pb(1, roll(21, 310, 4, 17, 61))) + pb(8, pb(1, 412))
+    system = pb(1, pb(1, 12) + pb(2, roll(.31, .3)) + pb(3, roll(.64, .6)) + pb(4, "Example CPU 7 5800")) + pb(2, pb(1, pb(1, int(15.2 * gb)) + pb(2, 16 * gb))) + pb(3, pb(1, "G1 Young Generation") + pb(2, pb(1, 210) + pb(2, 9.5) + pb(3, 3000))) \
+        + pb(5, pb(1, "amd64") + pb(2, "Windows 11") + pb(3, "10.0")) + pb(6, pb(1, "Example") + pb(2, "25.0.5") + pb(4, "-Xmx4096m -XX:+UseG1GC")) + pb(7, 960000)
+    src = lambda i, n, v: pb(13, pb(1, i) + pb(2, pb(1, n) + pb(2, v)))
+    meta = pb(1, pb(1, 1) + pb(2, "Quartzwing")) + pb(2, start) + pb(3, 4000) + pb(7, pb(1, 1) + pb(2, "Fabric") + pb(3, "0.20.1") + pb(4, "1.21.11")) + pb(8, plat) + pb(9, system) + pb(11, start + 90000) + pb(12, 1620) \
+        + src("krypton", "Krypton", "0.2.8") + src("oneconfig", "OneConfig", "1.4.30") + src("org_example_library", "Library", "1.0")
+    win = lambda i, at, tps, worst: pb(7, pb(1, i) + pb(2, pb(1, 600) + pb(3, .6) + pb(4, tps) + pb(5, 17.0) + pb(6, worst) + pb(8, 400) + pb(11, start + at) + pb(12, start + at + 45000) + pb(13, 45000)))
+    return pb(1, meta) + main + idle + b"".join(pb(3, pb(1, c) + pb(2, m)) for c, m in [(kr + "Lanterns", "krypton"), (kr + "Light", "krypton"), (ex + "Hud", "oneconfig"), (ex + "Text", "oneconfig")]) + pb(6, [1, 2]) + win(1, 0, 19.8, 60.0) + win(2, 45000, 17.1, 310.0)
+
+
+SPARK_CODE = "abCDe12345"
+SPARK = spark()
 files = {}
 tickets = {}
 extra = {}
@@ -89,6 +179,35 @@ def file(t, m, name, kind, body, ctype):
     return f
 
 
+def big_png():
+    """As big as a real screenshot: noise doesn't get smaller."""
+    r = random.Random(4)
+    return png(1920, 1080, lambda x, y: (r.randrange(256), int(200 * x), int(200 * y)))
+
+
+STARTUP = """[00:01:10] [main/INFO]: Loading Minecraft 1.8.9 with Fabric Loader 0.20.1
+[00:01:10] [main/INFO]: Loading 213 mods:
+[00:01:14] [main/ERROR]: Minecraft has crashed!
+java.lang.NoClassDefFoundError: com/example/api/ClientCommandEvents
+\tat net.fabricmc.loader.impl.game.minecraft.MinecraftGameProvider.launch(MinecraftGameProvider.java:506)
+\tat com.example.menu.ExampleMenu.onInitializeClient(ExampleMenu.java:41)
+Caused by: java.lang.ClassNotFoundException: com.example.api.ClientCommandEvents
+\tat net.fabricmc.loader.impl.launch.knot.KnotClassDelegate.loadClass(KnotClassDelegate.java:226)
+\t... 12 more
+"""
+
+
+def clip(name, size, turn=0):
+    """A made-up video with a clock in it, or nothing on a computer without ffmpeg. `turn`: filmed with the phone on its side."""
+    import subprocess, tempfile, shutil
+    if not shutil.which("ffmpeg"): return b""
+    with tempfile.TemporaryDirectory() as at:
+        run = lambda *a: subprocess.run(["ffmpeg", "-v", "error", "-y", *a], check=True)
+        run("-f", "lavfi", "-i", f"testsrc2=s={size}:r=30:d=12", "-f", "lavfi", "-i", "sine=frequency=330:d=12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "34", "-c:a", "aac", "-movflags", "+faststart", at + "/a.mp4")
+        if turn: run("-display_rotation", str(turn), "-i", at + "/a.mp4", "-c", "copy", at + "/b.mp4")
+        return open(at + ("/b.mp4" if turn else "/a.mp4"), "rb").read()
+
+
 def make(i, own, status="open", age=60, assignee=None):
     s, cat, pr = SUBJECTS[i % len(SUBJECTS)]
     who = PLAYERS[i % len(PLAYERS)]
@@ -103,8 +222,27 @@ def make(i, own, status="open", age=60, assignee=None):
     m = msg(t, "contact", s + ". It started yesterday and I already tried restarting twice.", age + 29, who)
     if i % 3 == 0:
         file(t, m, "latest.log", "log", LOG.encode(), "text/plain")
+    if i in (0, 5):
+        file(t, m, "crash-2026-12-30_12.41.02-client.txt", "crash_report", CRASH.encode(), "text/plain")
+        file(t, m, "2026-12-30T11-04-41.367120000+02-00.log", "log", LAUNCHER.encode(), "text/plain")
     if i % 4 == 0:
         file(t, m, "screenshot.png", "screenshot", png(320, 180, lambda x, y: (int(40 + 90 * x), int(70 + 100 * y), int(140 + 60 * (1 - x)))), "image/png")
+    if i == 0:
+        v = msg(t, "contact", "I recorded it, look at the menu", age + 20, who)
+        file(t, v, "menu_bug.mp4", "screenshot", clip(v["id"], "1920x1080"), "video/mp4")
+        file(t, v, "phone.mov", "screenshot", clip(v["id"], "1280x720", 90), "video/quicktime")
+        file(t, v, "long_recording.mp4", "screenshot", clip(v["id"], "640x360"), "video/mp4")["size_bytes"] = 43_000_000
+        file(t, v, "broken.mp4", "screenshot", b"not a video", "video/mp4")
+        file(t, v, "2026-12-29-1.log", "log", STARTUP.encode(), "text/plain")
+        lost = msg(t, "contact", "and a screenshot https://cdn.discordapp.com/attachments/1/2/ran_out.png?ex=1", age + 20, who)
+        file(t, lost, "big.png", "screenshot", big_png(), "image/png")
+        files.pop(file(t, lost, "not_there.png", "screenshot", b"", "image/png")["id"])
+        msg(t, "contact", "https://cdn.discordapp.com/embed/avatars/0.png", age + 19, who)
+        gone = msg(t, "contact", "never mind, wrong **screenshot**\nit was another server", age + 19, who)
+        gone["deleted_at"] = iso(-age - 17)
+        gone = msg(t, "contact", "", age + 18, who)
+        file(t, gone, "wrong.png", "screenshot", png(320, 180, lambda x, y: (90, int(70 + 100 * y), 60)), "image/png")
+        gone["deleted_at"] = iso(-age - 17)
     return t
 
 
@@ -114,6 +252,8 @@ def fill():
         t["handoff_reason"] = [None, "upset", "requested_human", None, "cannot_solve"][i]
         msg(t, "agent", "Hey! Thanks for the details. Could you send your **latest.log**? You'll find it in `.minecraft/logs`.", 20, "Frost")
         msg(t, "contact", "sent it, please can a person look", 10, t["contact_name"])
+        if i in (0, 2): msg(t, "contact", f"and this is the profile https://spark.lucko.me/{SPARK_CODE}", 9, t["contact_name"])
+        if i == 0: msg(t, "staff", "Krypton closes the page twice. **Ask them to remove it** before anything else.", 8, "Juniper", author_user_id=5, internal=True)
     for i in range(5, 8):
         t = make(i, "claimed", age=[2000, 90, 20][i - 5], assignee=ME)
         event(t, "claim", 80, ME)
@@ -202,6 +342,7 @@ def feed():
         r = []
         if t["ownership"] == "up_for_grabs" and t["status"] == "open": r.append("up_for_grabs")
         if t["draft_ready"]: r.append("draft_ready")
+        if t["number"] in (513, 514): r.append("flagged")
         if t["escalated_at"]: r.append("escalated")
         ap = next((a for a in extra[t["id"]]["link_approvals"] if a["status"] == "open"), None)
         if ap: r.append("link_approval")
@@ -298,6 +439,7 @@ class H(BaseHTTPRequestHandler):
             if not approved or time.time() < approved: return self.send(dict(error="authorization_pending"), status=400)
             return self.send(dict(access_token="ms"))
         if path.endswith("/authenticate"): return self.send(dict(Token="xbl", DisplayClaims=dict(xui=[dict(uhs="1")])))
+        if path.startswith("/other/spark-usercontent.lucko.me/"): return self.send(raw=SPARK, ctype="application/x-spark-sampler") if path.endswith(SPARK_CODE) else self.fail(404, "")
         if path.endswith("/xsts/authorize"): return self.send(dict(Token="xsts", DisplayClaims=dict(xui=[dict(uhs="1")])))
         self.fail(404, "not_found")
 
@@ -458,7 +600,7 @@ class H(BaseHTTPRequestHandler):
     def ticket(self, m, t, part, b, raw):
         x = extra[t["id"]]
         if m == "GET" and part == "": return self.send(detail(t))
-        if part == "/suggestions": return self.send([dict(rule_id=RULES[0]["id"], rule_name="Cape questions", macro_id=MACROS[2]["id"], macro_name="Cape not showing", content=MACROS[2]["body"], resolves=False, suggested_at=iso())] if "Cape" in t["subject"] else [])
+        if part == "/suggestions": return self.send([dict(rule_id=RULES[0]["id"], rule_name="Cape questions", macro_id=MACROS[2]["id"], macro_name="Cape not showing", content=MACROS[2]["body"], resolves=False, suggested_at=iso())] if "Cape" in t["subject"] else []) if t["number"] != 500 else self.send([dict(rule_id=RULES[0]["id"] + str(n), rule_name="x", macro_id=MACROS[n]["id"], macro_name=MACROS[n]["name"], content=MACROS[n]["body"], resolves=n == 1, suggested_at=iso()) for n in range(3)])
         if part == "/images":
             if b"\r\n\r\n" not in raw or not raw.rstrip().endswith(b"--"): return self.fail(422, "wrong_type")
             i = uid(); images[i] = raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
@@ -538,7 +680,7 @@ def dump(port, name):
         r = urllib.request.Request(f"http://127.0.0.1:{port}{full or '/v1/admin/support' + path}", headers={"Authorization": "Bearer mock"})
         try: raw = urllib.request.urlopen(r).read()
         except Exception as e: print(path, e); return None
-        out[path] = raw.decode("utf8", "replace") if raw[:4] != b"\x89PNG" else ""
+        out[path] = raw.decode("utf8", "replace") if raw[:4] != b"\x89PNG" and b"ftyp" not in raw[:12] else ""
         try: return json.loads(raw)
         except ValueError: return None
     get("/v1/me", "/v1/me"); get("/v1/oauth/grants", "/v1/oauth/grants")
@@ -552,6 +694,7 @@ def dump(port, name):
     for i in INCIDENTS: get("/incidents/" + i["id"])
     for c in json.loads(out.get("/crashes", "{}")).get("items", []): get("/crashes/" + c["fingerprint"])
     for k in [k for k in out if k.endswith("/content") and len(out[k]) > 9000]: out[k] = out[k][:3000] + out[k][-3000:]
+    with open(name.replace("answers.json", "example.sparkprofile"), "wb") as f: f.write(SPARK)
     with open(name, "w") as f: json.dump(out, f, ensure_ascii=False)
     print(len(out), "answers")
 

@@ -98,7 +98,7 @@ pub fn Ui.say_height(mut u: Ui, d: Data, t: J, id: str) -> f32 needs { Canvas } 
 }
 priv fn Ui.box_height(mut u: Ui, id: str) -> f32 needs { Canvas } {
     let most: f32 = if u.ime > 0.0 { 150.0 } else { 118.0 }
-    std.num.clamp(u.typed_height("say:$id", u.w - 14.0 - 54.0 - 16.0 - 44.0 - 62.0, 15.0, 0) + 24.0, BOX, most)
+    std.num.clamp(u.typed_height("say:$id", u.w - 14.0 - 54.0 - 68.0 - 17.0 - 44.0, 15.0, 0) + 24.0, BOX, most)
 }
 /// How many pictures wait to be sent with the next message.
 pub fn Ui.picked(u: Ui, id: str) -> u64 { let s: view str = u.get("pics:$id"); if s.is_empty() { return 0 }; let n: u64 = 1; for i in 0..s.len() { if s.byte(i) == 10 { n += 1 } }; n }

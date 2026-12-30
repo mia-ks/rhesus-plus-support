@@ -1,0 +1,107 @@
+/// Android's player behind `film.blood`: it decodes into a queue of images, and the newest of them is
+/// what `Canvas.film` draws. All of it lives on the app's own thread.
+namespace support
+
+pub struct Reel {
+    id: str
+    player: u64
+    images: u64
+    surface: u64
+    /// The image on the screen, and the one before, which the screen may still be reading.
+    now: u64
+    before: u64
+    bitmap: u64
+    cut: u64
+}
+pub fn no_reel() -> Reel { Reel { id: "", player: 0, images: 0, surface: 0, now: 0, before: 0, bitmap: 0, cut: 0 } }
+
+/// Where a video is kept while the app runs.
+pub fn film_file(env: u64, me: u64, name: str) -> u64 needs { Jni, std.Unsafe } {
+    let sig: std.ffi.CStr = c"(Ljava/io/File;Ljava/lang/String;)V"
+    let dir: u64 = j_make(env, c"java/io/File", sig, [j_get(env, me, c"getCacheDir", c"()Ljava/io/File;", [0]), j_text(env, "videos")])
+    if name.is_empty() { return dir }
+    let _ = j_yes(env, dir, c"mkdirs", c"()Z", [0])
+    j_make(env, c"java/io/File", sig, [dir, j_text(env, name)])
+}
+/// Players' videos don't stay on the phone longer than the app runs.
+pub fn film_sweep(env: u64, me: u64) needs { Jni, std.Unsafe } {
+    let all: u64 = j_get(env, film_file(env, me, ""), c"listFiles", c"()[Ljava/io/File;", [0])
+    for i in 0..j_len(env, all) { let f: u64 = j_item(env, all, i); let _ = j_yes(env, f, c"delete", c"()Z", [0]); j_drop(env, f) }
+    let _ = j_threw(env)
+}
+/// One of the things a video file says about itself.
+pub fn film_says(env: u64, from: u64, what: i32) -> i64 needs { Jni, std.Unsafe } { std.num.parse_i64(j_str(env, j_get(env, from, c"extractMetadata", c"(I)Ljava/lang/String;", [ji(what)]))) ?? 0 }
+
+/// Opens the video and starts it. Answers its size as it's seen and its length, or zeros.
+pub fn Reel.open(mut r: Reel, h: Host, env: u64, pen_at: u64, id: str, loud: bool) -> (f64, f64, f64) needs { Jni, Os, Droid, std.Unsafe } {
+    r.close(env, pen_at)
+    let path: u64 = j_get(env, film_file(env, h.me, film_name(file_path(id))), c"getPath", c"()Ljava/lang/String;", [0])
+    let q: u64 = j_make(env, c"android/media/MediaMetadataRetriever", c"()V", [0])
+    j_do(env, q, c"setDataSource", c"(Ljava/lang/String;)V", [path])
+    if j_waits(env) { let bad: str = j_trouble(env); say_log(h, "video: $bad"); j_do(env, q, c"release", c"()V", [0]); let _ = j_threw(env); return (0.0, 0.0, 0.0) }
+    let (w, t, turn) = (film_says(env, q, 18).to_i32(), film_says(env, q, 19).to_i32(), film_says(env, q, 24).to_i32())
+    let long: f64 = film_says(env, q, 9).to_f64() / 1000.0
+    j_do(env, q, c"release", c"()V", [0])
+    let _ = j_threw(env)
+    if w <= 0 || t <= 0 { return (0.0, 0.0, 0.0) }
+    // Whatever the decoder makes, for the graphics chip to read.
+    r.images = j_keep(env, j_of(env, c"android/media/ImageReader", c"newInstance", c"(IIIIJ)Landroid/media/ImageReader;", [ji(w), ji(t), ji(0x22), ji(5), 0x100]))
+    r.surface = j_keep(env, j_get(env, r.images, c"getSurface", c"()Landroid/view/Surface;", [0]))
+    r.player = j_keep(env, j_make(env, c"android/media/MediaPlayer", c"()V", [0]))
+    r.id = id.clone()
+    j_do(env, r.player, c"setDataSource", c"(Ljava/lang/String;)V", [path])
+    if !j_waits(env) { j_do(env, r.player, c"setSurface", c"(Landroid/view/Surface;)V", [r.surface]) }
+    if !j_waits(env) { j_do(env, r.player, c"prepare", c"()V", [0]) }
+    if !j_waits(env) { r.sound(env, loud); j_do(env, r.player, c"start", c"()V", [0]) }
+    let bad: str = j_trouble(env)
+    if !bad.is_empty() { say_log(h, "video: $bad"); r.close(env, pen_at); return (0.0, 0.0, 0.0) }
+    let p: Pen = pen(pen_at)
+    p.film_turn = turn.to_f32()
+    put(pen_at, p)
+    if turn == 90 || turn == 270 { (t.to_f64(), w.to_f64(), long) } else { (w.to_f64(), t.to_f64(), long) }
+}
+pub fn Reel.sound(r: Reel, env: u64, loud: bool) needs { Jni, std.Unsafe } { let v: u64 = jf(if loud { 1.0 } else { 0.0 }); j_do(env, r.player, c"setVolume", c"(FF)V", [v, v]) }
+
+/// Takes the newest frame, if there is one. Answers where the player is, whether it plays, and whether there's something to show.
+pub fn Reel.step(mut r: Reel, h: Host, env: u64, pen_at: u64) -> (f64, bool, bool) needs { Jni, Os, Droid, std.Unsafe } {
+    let i: u64 = j_get(env, r.images, c"acquireLatestImage", c"()Landroid/media/Image;", [0])
+    if i != 0 && !j_waits(env) {
+        let b: u64 = j_get(env, i, c"getHardwareBuffer", c"()Landroid/hardware/HardwareBuffer;", [0])
+        let m: u64 = if b == 0 || j_waits(env) { 0 } else { j_of(env, c"android/graphics/Bitmap", c"wrapHardwareBuffer", c"(Landroid/hardware/HardwareBuffer;Landroid/graphics/ColorSpace;)Landroid/graphics/Bitmap;", [b, 0]) }
+        if m != 0 && !j_waits(env) {
+            let cut: u64 = j_get(env, i, c"getCropRect", c"()Landroid/graphics/Rect;", [0])
+            shut_image(env, r.before)
+            r.before = r.now
+            r.now = j_keep(env, i)
+            j_let_go(env, r.bitmap)
+            j_let_go(env, r.cut)
+            r.bitmap = j_keep(env, m)
+            r.cut = j_keep(env, cut)
+            let p: Pen = pen(pen_at)
+            p.film = r.bitmap
+            p.film_cut = r.cut
+            put(pen_at, p)
+        } else { let bad: str = j_trouble(env); say_log(h, "a frame: $bad"); j_do(env, i, c"close", c"()V", [0]) }
+        if b != 0 { j_do(env, b, c"close", c"()V", [0]) }
+    }
+    let at: i32 = j_num(env, r.player, c"getCurrentPosition", c"()I", [0])
+    let plays: bool = j_yes(env, r.player, c"isPlaying", c"()Z", [0])
+    let _ = j_threw(env)
+    (at.to_f64() / 1000.0, plays, r.bitmap != 0)
+}
+priv fn shut_image(env: u64, i: u64) needs { Jni, std.Unsafe } { if i != 0 { j_do(env, i, c"close", c"()V", [0]); j_let_go(env, i) } }
+
+pub fn Reel.close(mut r: Reel, env: u64, pen_at: u64) needs { Jni, std.Unsafe } {
+    let p: Pen = pen(pen_at)
+    p.film = 0
+    p.film_cut = 0
+    p.film_turn = 0.0
+    put(pen_at, p)
+    if r.player != 0 { j_do(env, r.player, c"release", c"()V", [0]); let _ = j_threw(env) }
+    shut_image(env, r.before)
+    shut_image(env, r.now)
+    if r.images != 0 { j_do(env, r.images, c"close", c"()V", [0]) }
+    let _ = j_threw(env)
+    for o in [r.player, r.surface, r.images, r.bitmap, r.cut] { j_let_go(env, o) }
+    r = no_reel()
+}

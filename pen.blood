@@ -66,6 +66,11 @@ pub struct Pen {
     size: f32,
     width: f32,
     space: f32,
+    /// The frame of the open video, the part of it to show, and how far it lies on its side.
+    film: u64,
+    film_cut: u64,
+    film_turn: f32,
+    m_turn: u64,
 }
 
 pub const WIDTHS: u64 = 16384
@@ -99,6 +104,13 @@ pub layer Canvas.Phone(at: u64): Canvas needs { Jni, Os, std.Unsafe } {
         let g: u64 = j_new(p.env, p.gradient, p.m_gradient, [jf(x), jf(y), jf(x), jf(y + h), argb(c0), argb(c1), p.clamp])
         j_drop(p.env, j_obj(p.env, p.wash, p.m_shader, [g]))
         pen_box(p, x, y, w, h, r, p.wash)
+        j_drop(p.env, g)
+    }
+    fn fade(x: f32, y: f32, w: f32, h: f32, c0: u32, c1: u32) {
+        let p: Pen = pen(at)
+        let g: u64 = j_new(p.env, p.gradient, p.m_gradient, [jf(x), jf(y), jf(x + w), jf(y), argb(c0), argb(c1), p.clamp])
+        j_drop(p.env, j_obj(p.env, p.wash, p.m_shader, [g]))
+        pen_box(p, x, y, w, h, 0.0, p.wash)
         j_drop(p.env, g)
     }
     fn path(pts: [f32], width: f32, color: u32) {
@@ -169,6 +181,18 @@ pub layer Canvas.Phone(at: u64): Canvas needs { Jni, Os, std.Unsafe } {
         }
         j_void(p.env, p.canvas, p.m_image, [id, 0, p.rect, p.photo])
         if r > 0.0 { j_void(p.env, p.canvas, p.m_restore, [0]) }
+    }
+    fn film(x: f32, y: f32, w: f32, h: f32) {
+        let p: Pen = pen(at)
+        if p.film == 0 { return }
+        let side: bool = p.film_turn == 90.0 || p.film_turn == 270.0
+        let (a, b) = if side { (h / 2.0, w / 2.0) } else { (w / 2.0, h / 2.0) }
+        let _ = j_int(p.env, p.canvas, p.m_save, [0])
+        j_void(p.env, p.canvas, p.m_shift, [jf(x + w / 2.0), jf(y + h / 2.0)])
+        if p.film_turn != 0.0 { j_void(p.env, p.canvas, p.m_turn, [jf(p.film_turn)]) }
+        j_void(p.env, p.rect, p.m_set, [jf(-a), jf(-b), jf(a), jf(b)])
+        j_void(p.env, p.canvas, p.m_image, [p.film, p.film_cut, p.rect, p.photo])
+        j_void(p.env, p.canvas, p.m_restore, [0])
     }
     fn clip(x: f32, y: f32, w: f32, h: f32) {
         let p: Pen = pen(at)
@@ -331,6 +355,8 @@ pub fn make_pen(env: u64, assets: u64) -> Pen needs { Jni, Os, std.Unsafe } {
         icons: Os.calloc(ICONS.len() + 1, 8),
         // Nothing is set yet; none of these is a value the app uses.
         fill_c: 1, line_c: 1, word_c: 1, face: 9, align: 9, size: -1.0, width: -1.0, space: 0.0,
+        film: 0, film_cut: 0, film_turn: 0.0,
+        m_turn: j_method(env, canvas, c"rotate", c"(F)V"),
     }
 }
 

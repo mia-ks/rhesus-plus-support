@@ -47,6 +47,8 @@ struct Shell {
     /// The second finger, as its id plus one, for pinching.
     finger: i64
     other: i64
+    reel: Reel
+    lit: bool
 }
 
 priv fn live_once(at: u64) needs { All, Canvas, std.Unsafe } {
@@ -66,8 +68,10 @@ priv fn live_once(at: u64) needs { All, Canvas, std.Unsafe } {
         m_lock: j_method(env, surface, c"lockHardwareCanvas", c"()Landroid/graphics/Canvas;"),
         m_post: j_method(env, surface, c"unlockCanvasAndPost", c"(Landroid/graphics/Canvas;)V"),
         m_scale: j_method(env, canvas, c"scale", c"(FF)V"), m_wipe: j_method(env, canvas, c"drawColor", c"(I)V"),
-        finger: 0, other: 0,
+        finger: 0, other: 0, reel: no_reel(), lit: false,
     }
+    if live(h, L_FILM) != 0 { j_do(env, live(h, L_FILM), c"release", c"()V", [0]); let _ = j_threw(env); j_let_go(env, live(h, L_FILM)); set_live(h, L_FILM, 0) }
+    film_sweep(env, h.me)
     let a: App = App.new(now(WALL), now(MONO))
     s.open(mut a)
     let bad: str = j_trouble(env)
@@ -104,6 +108,7 @@ priv fn live_once(at: u64) needs { All, Canvas, std.Unsafe } {
         let _ = j_threw(env)
         j_leave(env)
     }
+    s.reel.close(env, s.pen)
     s.drop_window()
 }
 
@@ -127,9 +132,10 @@ priv fn Shell.read_letters(mut s: Shell, mut a: App) needs { All, Canvas, std.Un
             E_INSETS => s.take_insets(mut a, l.a, l.b),
             E_TYPED => a.typed(l.text(), (l.a & 0xFFFF_FFFF).to_i64(), l.b, l.c.to_f64() / s.scale),
             E_EDIT_GONE => a.edit_gone(l.b),
+            E_EDIT_UNDER => a.edit_under(l.b, l.text()),
             E_QUIT => { set_live(h, L_CLOSING, 1); return },
             R_HTTP => { let v: Vec<str> = unpack(l.body); a.answered(l.a, l.b.to_i64(), v[0], v[1], v[2], v[3]) },
-            R_PHOTO => a.photo(l.a, l.b, (l.c & 0xFFFF_FFFF).to_f64(), (l.c >> 32).to_f64()),
+            R_PHOTO => a.photo(l.a, l.b, (l.c & 0xFFFF_FFFF).to_f64(), (l.c >> 32).to_f64(), l.text()),
             R_STREAM => a.streamed(l.a, l.b == 1, l.text()),
             R_STREAM_END => a.stream_ended(l.a, l.b.to_i64()),
             _ => {},
@@ -215,6 +221,8 @@ priv fn Shell.paint(mut s: Shell, mut a: App, t: f64) needs { All, Canvas, std.U
     if s.surface == 0 { return }
     let c: u64 = j_obj(s.env, s.surface, s.m_lock, [0])
     if j_threw(s.env) || c == 0 { return }
+    if s.reel.player != 0 { let (at, plays, seen) = s.reel.step(s.h, s.env, s.pen); a.film_now(at, plays, seen) }
+    if a.ui.film.playing != s.lit { s.lit = a.ui.film.playing; post(s.h.main.in_, letter(N_LIGHT, if s.lit { 1 } else { 0 }, 0, 0)) }
     let q: Pen = pen(s.pen)
     q.canvas = c
     put(s.pen, q)
@@ -290,7 +298,8 @@ priv fn Shell.obey(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
         match move o {
             .Http { id, wait_ms, parts } => post(h.jobs.in_, Letter { kind: J_HTTP, a: id, b: wait_ms, c: 0, body: pack(parts) }),
             .File { id, ready, parts } => post(h.jobs.in_, Letter { kind: J_FILE, a: id, b: if ready { 1 } else { 0 }, c: 0, body: pack(parts) }),
-            .Photo { id, parts } => post(h.photos.in_, Letter { kind: J_PHOTO, a: id, b: 0, c: 0, body: pack(parts) }),
+            .Photo { id, film, parts } => post(h.photos.in_, Letter { kind: J_PHOTO, a: id, b: if film { 1 } else { 0 }, c: 0, body: pack(parts) }),
+            .Film { what, id, v } => s.run_film(mut a, what, id, v),
             .DropPhoto(p) => j_let_go(s.env, p),
             .Stream { id, parts } => {
                 set_live(h, L_STREAM, id)
@@ -322,6 +331,24 @@ priv fn Shell.obey(mut s: Shell, mut a: App) needs { All, std.Unsafe } {
     let bad: str = j_trouble(s.env)
     if !bad.is_empty() { say_log(h, "a request: $bad") }
     j_leave(s.env)
+}
+
+priv fn Shell.run_film(mut s: Shell, mut a: App, what: u64, id: str, v: f64) needs { All, std.Unsafe } {
+    if what == F_OPEN {
+        let (w, h, long) = s.reel.open(s.h, s.env, s.pen, id, v > 0.5)
+        set_live(s.h, L_FILM, s.reel.player)
+        a.film_ready(id, w, h, long)
+        return
+    }
+    if s.reel.player == 0 { return }
+    match what {
+        F_PLAY => j_do(s.env, s.reel.player, c"start", c"()V", [0]),
+        F_PAUSE => j_do(s.env, s.reel.player, c"pause", c"()V", [0]),
+        // To the very frame, not just the nearest one that stands alone.
+        F_SEEK => j_do(s.env, s.reel.player, c"seekTo", c"(JI)V", [(std.num.max(v, 0.0) * 1000.0).to_u64(), ji(3)]),
+        F_SOUND => s.reel.sound(s.env, v > 0.5),
+        _ => { set_live(s.h, L_FILM, 0); s.reel.close(s.env, s.pen) },
+    }
 }
 
 priv fn Shell.box(s: Shell, x: f64, y: f64, w: f64, h: f64) -> u64 {

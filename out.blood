@@ -6,7 +6,10 @@ pub enum Out {
     Http { id: u64, wait_ms: u64, parts: Vec<str> },
     /// `parts`: method, address, "" or the file itself when `ready`, its name, its type, then headers.
     File { id: u64, ready: bool, parts: Vec<str> },
-    Photo { id: u64, parts: Vec<str> },
+    /// `film`: the still of a video, which is kept on the phone to be played.
+    Photo { id: u64, film: bool, parts: Vec<str> },
+    /// Something for the video player: one of the `F_`s in `film.blood`.
+    Film { what: u64, id: str, v: f64 },
     DropPhoto(u64),
     /// Ends the stream before it. No `parts`: and starts no new one.
     Stream { id: u64, parts: Vec<str> },

@@ -1,0 +1,249 @@
+/// A log's page: what `log.blood` found in it, most telling first. Every finding opens the whole log
+/// at its line.
+namespace support
+
+pub fn log_kind(k: u8) -> str { match k { GAME_LOG => "Game log", CRASH_LOG => "Crash report", JVM_LOG => "Java crash", LAUNCHER_LOG => "Launcher log", _ => "File" } }
+
+/// Opens the log this page is about at a line. 0 is its start and `END_LINE` its end.
+pub const END_LINE: u64 = 999999999
+fn Ui.open_at(mut u: Ui, line: u64) { u.acts.push(.Do { what: "open log at", id: "$line" }) }
+
+/// The digest of a file that's loaded, kept until another one is looked at.
+pub fn Ui.digest_for(mut u: Ui, d: Data, path: str, name: str) {
+    let rev: u64 = 0
+    if d.find(path) is .Some(i) { rev = d.docs[i].rev }
+    if u.digest.path == path && u.digest.rev == rev { return }
+    let g: Digest = digest_of(d.doc(path).text, name)
+    g.path = path.clone()
+    g.rev = rev
+    u.digest = move g
+}
+
+/// Mods without the names Fabric gives them, and without the game itself, which is always suspected.
+fn suspects_of(s: str) -> str {
+    let out: str = ""
+    for p in s.split("), ") {
+        let name: str = upto(p, " (")
+        if name == "Minecraft" || name == "None" || name.is_empty() { continue }
+        if !out.is_empty() { out.push(", ") }
+        out.push(name)
+    }
+    out
+}
+/// `org.x.VulkanUtils.crashIfFailure(VulkanUtils.kt:39)` with only the number of the line.
+fn short_call(s: str) -> str {
+    let i: u64 = try { s.find("(")? } catch { _ => return s.clone() }
+    if !s.ends_with(")") { return s.clone() }
+    let in_: str = s[i + 1..s.len() - 1].clone()
+    let n: str = if past(in_, ":") is .Some(x) { x } else { "" }
+    if in_.contains(" ") || in_.contains(";") { return s.clone() }
+    if n.is_empty() { s[0..i].clone() } else { "${s[0..i]}:$n" }
+}
+
+/// The summary as text, to paste somewhere.
+pub fn Digest.words(g: Digest, name: str) -> str {
+    let out: str = name.clone()
+    for i in 0..g.facts.len() / 2 { out.push("\n${g.facts[i * 2]}: ${g.facts[i * 2 + 1]}") }
+    if !g.pack.text.is_empty() { out.push("\n\n${g.pack.text}") }
+    for q in [("Removed", g.removed.clone()), ("Other version", g.swapped.clone()), ("Added", g.added.clone())] {
+        if q.1.is_empty() { continue }
+        out.push("\n${q.0} (${q.1.len()}): ")
+        for i in 0..q.1.len() { if i > 0 { out.push(", ") }; out.push(upto(q.1[i].text, " (")) }
+    }
+    if g.crash.line > 0 {
+        out.push("\n\nCrash: ${g.crash.text}")
+        if !g.thrown.text.is_empty() { out.push("\n${g.thrown.text}") }
+        if !g.cause.text.is_empty() { out.push("\nCaused by: ${g.cause.text}") }
+        let who: str = suspects_of(g.suspects)
+        if !who.is_empty() { out.push("\nSuspected: $who") }
+        for c in g.calls { out.push("\n  at ${c.text}") }
+    }
+    if !g.clash.is_empty() { out.push("\n\nMods that don't go together:"); for c in g.clash { out.push("\n- ${c.text}") } }
+    if !g.faults.is_empty() {
+        out.push("\n\nErrors, latest first:")
+        for i in 0..std.num.min(g.faults.len(), 12) { let f: view Fault = g.faults[i]; out.push("\n- ${f.text}${if f.n > 1 { " (${f.n} times)" } else { "" }}${if f.more.is_empty() { "" } else { "\n  ${f.more}" }}") }
+    }
+    out
+}
+
+/// Something a log says, as a card of a stack: the words, what came with them, and where.
+priv fn Ui.finding(mut u: Ui, id: u64, text: str, more: str, n: u64, line: u64, i: u64, of: u64) needs { Canvas } {
+    let l: Look = u.look
+    let s: str = cut_to(text, 260)
+    let a: u64 = u.lay(key(s), s, u.wide - 32.0, 13.5, MED, false)
+    let ah: f32 = u.blocks[a].h
+    let m: str = cut_to(more, 220)
+    let b: u64 = if m.is_empty() { 0 } else { u.lay(key(m), m, u.wide - 32.0, 12.0, REG, false) }
+    let bh: f32 = if m.is_empty() { 0.0 } else { u.blocks[b].h + 5.0 }
+    let h: f32 = 12.0 + ah + bh + 8.0 + 14.0 * l.font + 10.0
+    let y: f32 = u.y
+    u.y += h + (if i + 1 == of { 0.0 } else { 2.5 })
+    if !u.sees(y, h) { return }
+    if u.tap(id, u.x, y, u.wide, h) { u.open_at(line) }
+    u.card(u.x, y, u.wide, h, i, of, l.card)
+    u.shine(id, u.x, y, u.wide, h, i, of)
+    u.block(a, u.x + 16.0, y + 12.0, LEFT, l.ink)
+    if !m.is_empty() { u.block(b, u.x + 16.0, y + 17.0 + ah, LEFT, l.on_bad) }
+    let cy: f32 = y + h - 10.0 - 7.0 * l.font
+    u.mid("Line ${grouped("$line")}${if n > 1 { " · $n times" } else { "" }}", u.x + 16.0, cy, 11.5, if n > 1 { SEMI } else { REG }, LEFT, l.dim)
+    Canvas.icon(I_CHEVRON_RIGHT, u.x + u.wide - 28.0, cy - 7.0, 14.0, l.dim)
+}
+
+/// How the game went down, in red and before everything else.
+priv fn Ui.crash_card(mut u: Ui, g: Digest) needs { Canvas } {
+    let l: Look = u.look
+    let w: f32 = u.wide - 34.0
+    let who: str = suspects_of(g.suspects)
+    let thrown: str = cut_to(g.thrown.text, 420)
+    let why: str = if g.cause.text.is_empty() { "" } else if g.kind == JVM_LOG { g.cause.text.clone() } else { "Caused by ${cut_to(g.cause.text, 420)}" }
+    let sus: str = if who.is_empty() { "" } else { "Suspected: $who" }
+    let calls: str = ""
+    let most: u64 = if u.on("lg.calls") { 14 } else { 4 }
+    for i in 0..std.num.min(most, g.calls.len()) { if i > 0 { calls.push("\n") }; calls.push(short_call(g.calls[i].text)) }
+    let parts: Vec<(u64, f32, u32)> = []
+    let tall: f32 = 46.0 * l.font
+    if !thrown.is_empty() { let b: u64 = u.lay(key(thrown), thrown, w, 14.5, SEMI, false); parts.push((b, tall, l.ink)); tall += u.blocks[b].h + 8.0 }
+    if !why.is_empty() { let b: u64 = u.lay(key(why), why, w, 13.5, MED, false); parts.push((b, tall, l.on_bad)); tall += u.blocks[b].h + 8.0 }
+    if !sus.is_empty() { let b: u64 = u.lay(key(sus), sus, w, 13.5, SEMI, false); parts.push((b, tall, l.ink)); tall += u.blocks[b].h + 8.0 }
+    if !calls.is_empty() { let b: u64 = u.lay(key(calls), calls, w, 11.5, REG, false); parts.push((b, tall + 2.0, faint(l.ink, 0.75))); tall += u.blocks[b].h + 10.0 }
+    let h: f32 = tall + 8.0
+    let y: f32 = u.y
+    u.y += h
+    if !u.sees(y, h) { return }
+    let me: u64 = key("lg.crash")
+    if u.tap(me, u.x, y, u.wide, h) { u.open_at(if g.thrown.line > 0 { g.thrown.line } else { g.crash.line }) }
+    Canvas.rect(u.x, y, u.wide, h, 22.0, l.bad)
+    let k: f32 = u.glow(me)
+    if k > 0.01 { Canvas.rect(u.x, y, u.wide, h, 22.0, faint(l.ink, 0.07 * k)) }
+    Canvas.icon(I_BUG, u.x + 16.0, y + 23.0 * l.font - 9.0, 18.0, l.on_bad)
+    let title: str = if g.kind == JVM_LOG || g.crash.text.starts_with("Minecraft c") || g.crash.text.starts_with("A mod crashed") { g.crash.text.clone() } else { "Crash: ${g.crash.text}" }
+    let _ = u.line(title, u.x + 42.0, y + 23.0 * l.font, u.wide - 78.0, 15.5, BOLD, l.on_bad)
+    Canvas.icon(I_CHEVRON_RIGHT, u.x + u.wide - 30.0, y + 23.0 * l.font - 8.0, 16.0, l.on_bad)
+    for p in parts { u.block(p.0, u.x + 17.0, y + p.1, LEFT, p.2) }
+}
+
+/// Mods by name, one a line, behind a sign that says what happened to them.
+priv fn Ui.mods(mut u: Ui, id: str, title: str, all: Vec<Said>, sign: u32, tone: u8, few: u64, i: u64, of: u64) needs { Canvas } {
+    let l: Look = u.look
+    let open: bool = u.on(id)
+    let n: u64 = if open || all.len() <= few + 2 { all.len() } else { few }
+    let lead: f32 = 27.0 * l.font
+    let more: f32 = if n < all.len() || open { 40.0 } else { 0.0 }
+    let head: f32 = 38.0 * l.font
+    let h: f32 = head + n.to_f32() * lead + more + 8.0
+    let y: f32 = u.y
+    u.y += h + (if i + 1 == of { 0.0 } else { 2.5 })
+    if !u.sees(y, h) { return }
+    u.card(u.x, y, u.wide, h, i, of, l.card)
+    Canvas.icon(sign, u.x + 15.0, y + 21.0 * l.font - 8.0, 16.0, l.fore(tone))
+    let _ = u.line("$title · ${all.len()}", u.x + 40.0, y + 21.0 * l.font, u.wide - 56.0, 13.5, BOLD, l.fore(tone))
+    for j in 0..n {
+        let at: f32 = y + head + j.to_f32() * lead
+        if !u.sees(at, lead) { continue }
+        let me: u64 = key_n(id, j + 1)
+        if u.tap(me, u.x, at, u.wide, lead) { u.open_at(all[j].line) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(u.x + 5.0, at, u.wide - 10.0, lead, 9.0, faint(l.ink, 0.08 * g)) }
+        let own: str = upto(all[j].text, " (")
+        let name: str = upto(own, " ")
+        let rest: str = if past(own, " ") is .Some(v) { v } else { "" }
+        let w: f32 = u.line(name, u.x + 40.0, at + lead / 2.0, u.wide - 60.0, 13.5, MED, l.ink)
+        if !rest.is_empty() && w + 90.0 < u.wide { let _ = u.line(rest, u.x + 48.0 + w, at + lead / 2.0, u.wide - 64.0 - w, 12.0, REG, l.dim) }
+    }
+    if more > 0.0 {
+        let at: f32 = y + h - 44.0
+        let me: u64 = key_s("more", id)
+        if u.tap(me, u.x, at, u.wide, 44.0) { u.flip(id) }
+        u.mid(if open { "Show fewer" } else { "Show all ${all.len()}" }, u.x + 40.0, at + 20.0, 13.0, SEMI, LEFT, mix(l.main, l.ink, u.glow(me)))
+    }
+}
+
+/// Errors, the latest first. Beyond `few` they wait for a tap.
+priv fn Ui.faults(mut u: Ui, id: str, all: Vec<Fault>, few: u64) needs { Canvas } {
+    let open: bool = u.on(id)
+    let cut: bool = all.len() > few + 2
+    let n: u64 = if open || !cut { all.len() } else { few }
+    for i in 0..n { u.finding(key_n(id, i + 1), all[i].text, all[i].more, all[i].n, all[i].line, i, n + (if cut { 1 } else { 0 })) }
+    if cut { if u.row(key(id), Row { title: if open { "Show fewer" } else { "Show ${all.len() - n} more" }, icon: .Some(if open { I_CHEVRON_UP } else { I_CHEVRON_DOWN }), arrow: false }, n, n + 1) { u.flip(id) } }
+}
+
+priv fn Ui.some_facts(mut u: Ui, id: str, g: Digest, from: u64, to: u64) needs { Canvas } {
+    let (names, values) = (Vec.new<str>(), Vec.new<str>())
+    for i in from..to { names.push(g.facts[i * 2].clone()); values.push(g.facts[i * 2 + 1].clone()) }
+    u.facts(id, names, values)
+}
+
+pub fn page_log(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let (id, fid) = halves(p.id)
+    let f: view J = file_of(d.ticket(id), fid)
+    let path: str = file_path(fid)
+    let name: str = file_name(f, fid)
+    u.need(path, 1.0e9)
+    if !d.has(path) {
+        u.bar(name, "", 0.0)
+        u.column()
+        u.y = u.from + 8.0
+        if d.bad(path).is_empty() { u.ghosts(6, 62.0) } else { u.failed(d, path) }
+        return
+    }
+    u.digest_for(d, path, name)
+    if u.digest.kind == 0 { page_file(mut u, d, p); return }
+    let g: Digest = std.mem.replace(mut u.digest, no_digest())
+    u.bar(name, "${log_kind(g.kind)} · ${count_lines(g.lines)}${if f.n("size_bytes") > 0 { " · ${size_text(f.n("size_bytes"))}" } else { "" }}", 92.0)
+    if u.knob(key("lg.copy"), I_COPY, u.w - 76.0, u.top + 30.0, 20.0, 19.0, 0, l.ink) { u.acts.push(.Copy(g.words(name))) }
+    if u.knob(key("lg.share"), I_SHARE_2, u.w - 32.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.sheet("share file", p.id) }
+    u.begin(p.key)
+    let half: f32 = (u.wide - 8.0) / 2.0
+    if u.button(key("lg.all"), "Whole log", .Some(I_FILE_TEXT), u.x, u.y, half, 46.0, TONAL, false) { u.open_at(0) }
+    if u.button(key("lg.end"), "Last lines", .Some(I_ARROW_DOWN), u.x + half + 8.0, u.y, half, 46.0, TONAL, false) { u.open_at(END_LINE) }
+    u.gap(56.0)
+
+    if g.crash.line > 0 { u.crash_card(g) }
+    if !g.clash.is_empty() {
+        u.title("Mods that don't go together")
+        for i in 0..g.clash.len() { u.finding(key_n("lg.clash", i + 1), g.clash[i].text, "", 1, g.clash[i].line, i, g.clash.len()) }
+    }
+    if g.kind == GAME_LOG && g.crash.line == 0 && g.clash.is_empty() {
+        if g.closed { let _ = u.banner(key("lg.ok"), "", "No crash. The game was closed normally.", I_CIRCLE_CHECK, GOOD, "", false) }
+        else { let _ = u.banner(key("lg.cut"), "", "No crash and no shutdown at the end. The game was still running, froze or was killed.", I_CIRCLE_ALERT, NOTE, "", false) }
+    }
+
+    if g.hard > 0 { u.title("Computer"); u.some_facts("lg.hard", g, 0, g.hard) }
+
+    if !g.pack.text.is_empty() {
+        u.title("Modpack difference")
+        let of: u64 = (if g.added.is_empty() { 0u64 } else { 1 }) + (if g.swapped.is_empty() { 0 } else { 1 }) + (if g.removed.is_empty() { 0 } else { 1 })
+        let none: bool = g.pack.text.starts_with("No OneClient")
+        u.para(if of == 0 && !none { "${g.pack.text}. No mod added or removed." } else { g.pack.text.clone() }, 13.0, REG, LEFT, l.dim)
+        u.gap(8.0)
+        let i: u64 = 0
+        if !g.removed.is_empty() { u.mods("lg.removed", "Removed", g.removed, I_MINUS, BAD, 6, i, of); i += 1 }
+        if !g.swapped.is_empty() { u.mods("lg.swapped", "Other version", g.swapped, I_ARROW_DOWN_UP, NOTE, 6, i, of); i += 1 }
+        if !g.added.is_empty() { u.mods("lg.added", "Added", g.added, I_PLUS, GOOD, 10, i, of) }
+    }
+
+    if !g.games.is_empty() {
+        u.title("Games")
+        for i in 0..g.games.len() { if u.row(key_n("lg.game", i + 1), Row { title: g.games[i].text.clone(), icon: .Some(if g.games[i].text.starts_with("Started") { I_PLAY } else { I_CIRCLE_X }), tone: if g.games[i].text.starts_with("Started") { GOOD } else { PLAIN } }, i, g.games.len()) { u.open_at(g.games[i].line) } }
+    }
+
+    if g.kind != JVM_LOG && g.kind != CRASH_LOG {
+        u.title(if g.crash.line > 0 && g.kind == GAME_LOG { "Other errors, latest first" } else if g.kind == LAUNCHER_LOG { "Errors and warnings, latest first" } else { "Errors, latest first" })
+        if g.faults.is_empty() { let _ = u.row(key("lg.calm"), Row { title: "None", sub: if g.minor.is_empty() { "" } else { "Besides the ones below." }, icon: .Some(I_CIRCLE_CHECK), tone: GOOD, arrow: false }, 0, 1) }
+        u.faults("lg.faults", g.faults, 8)
+        let n: u64 = (if g.minor.is_empty() { 0u64 } else { 1 }) + (if g.warns == 0 || g.kind == LAUNCHER_LOG { 0 } else { 1 })
+        if n > 0 { u.gap(8.0) }
+        let open: bool = u.on("lg.minor")
+        if !g.minor.is_empty() { if u.row(key("lg.minor"), Row { title: "Resource pack and loading errors", sub: "Rarely the reason", icon: .Some(I_IMAGE), tone: PLAIN, trail: if open { "Hide" } else { "${g.minor.len()}" }, arrow: false }, 0, if open { 1 } else { n }) { u.flip("lg.minor") } }
+        if open && !g.minor.is_empty() { u.gap(4.0); u.faults("lg.small", g.minor, 12); u.gap(8.0) }
+        if g.warns > 0 && g.kind != LAUNCHER_LOG { if u.row(key("lg.warn"), Row { title: count(g.warns.to_i64(), "warning", "warnings"), sub: "Shown in the whole log", icon: .Some(I_TRIANGLE_ALERT), tone: PLAIN }, if open || g.minor.is_empty() { 0 } else { 1 }, if open { 1 } else { n }) { u.acts.push(.Do { what: "find in log", id: "WARN" }) } }
+    }
+
+    if g.facts.len() / 2 > g.hard { u.title("Setup"); u.some_facts("lg.facts", g, g.hard, g.facts.len() / 2) }
+    u.end()
+    u.digest = move g
+}
+fn count_lines(n: u64) -> str { "${grouped("$n")} ${if n == 1 { "line" } else { "lines" }}" }
+/// What a file is called. A log from mclo.gs only has its code.
+pub fn file_name(f: J, fid: str) -> str { if !f.s("file_name").is_empty() { f.o("file_name") } else if fid.starts_with(MCLO) { "mclo.gs/${fid[MCLO.len()..]}" } else { "File" } }

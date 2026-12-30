@@ -119,6 +119,8 @@ pub const L_IME: u64 = 11
 pub const L_PEN: u64 = 12
 /// The touch being handled. Android gives up on an app that never hands one back.
 pub const L_EVENT: u64 = 13
+/// The video player, so that one left by a fault can be stopped.
+pub const L_FILM: u64 = 14
 
 @inline pub fn live(h: Host, i: u64) -> u64 needs { std.Unsafe } { peek(h.live + i * 8) }
 @inline pub fn set_live(h: Host, i: u64, v: u64) needs { std.Unsafe } { poke(h.live + i * 8, v) }
@@ -143,11 +145,13 @@ pub const E_INSETS: u64 = 9
 /// a: where the selection starts and ends. b: which `N_TYPE` it follows. c: its height.
 pub const E_TYPED: u64 = 10
 pub const E_EDIT_GONE: u64 = 11
+/// The keyboard is going: draw the text, the text box over it goes next. b: its number. text: with its line breaks.
+pub const E_EDIT_UNDER: u64 = 14
 pub const E_QUIT: u64 = 12
 pub const E_FOCUS: u64 = 13
 /// a: which request. b: the status, 0 when nothing came. body: cookie, retry-after, trouble, answer.
 pub const R_HTTP: u64 = 20
-/// a: which picture. b: the bitmap. c: width and height.
+/// a: which picture. b: the bitmap. c: width and height. body: the seconds a video takes.
 pub const R_PHOTO: u64 = 21
 /// a: which stream.
 pub const R_STREAM: u64 = 22
@@ -165,6 +169,8 @@ pub const N_HOME: u64 = 8
 pub const N_BARS: u64 = 9
 pub const N_SHARE: u64 = 10
 pub const N_ASK: u64 = 12
+/// a: 1 while a video plays, so that the screen stays on.
+pub const N_LIGHT: u64 = 13
 
 // Letters to the workers.
 pub const J_HTTP: u64 = 1

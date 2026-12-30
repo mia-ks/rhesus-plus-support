@@ -48,7 +48,8 @@ pub struct Data {
     none: J
 }
 
-pub struct Photo { url: str, id: u64, ref: u64, w: f32, h: f32, bad: bool, seen: u64, at: f64 }
+/// `long`: how many seconds it takes, for the still of a video. `why`: what went wrong, if it can't be had.
+pub struct Photo { url: str, id: u64, ref: u64, w: f32, h: f32, long: f64, why: str, bad: bool, seen: u64, at: f64 }
 
 pub const P_ADMIN: u64 = 0
 pub const P_ORDERS: u64 = 11

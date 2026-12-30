@@ -1,0 +1,398 @@
+/// A spark profile without the browser: its protobuf is read here and boiled down to what's worth
+/// knowing, as JSON for the page in `flame.blood`. This runs on a worker, never on the screen's thread.
+///
+/// The messages are those of https://github.com/lucko/spark, `spark_sampler.proto` and `spark.proto`.
+namespace support
+
+pub const SPARK_RAW: str = "https://spark-usercontent.lucko.me/"
+
+// ── protobuf ────────────────────────────────────────────────────────────────────────────────
+
+/// A field of a message: its number, how it's written, its number value, and where its bytes are.
+@derive(Copy) struct Wire { n: u64, w: u8, v: u64, a: u64, z: u64 }
+const NO_WIRE: Wire = Wire { n: 0, w: 9, v: 0, a: 0, z: 0 }
+
+@overflow(wrap) fn varint(b: Vec<u8>, mut at: u64, end: u64) -> u64 {
+    let v: u64 = 0
+    let s: u64 = 0
+    while at < end && s < 64 {
+        let c: u64 = b[at].to_u64()
+        at += 1
+        v = v | ((c & 127) << s)
+        if c < 128 { return v }
+        s += 7
+    }
+    v
+}
+/// The next field. Anything that can't be one ends the message.
+fn wire(b: Vec<u8>, mut at: u64, end: u64) -> Wire {
+    let k: u64 = varint(b, mut at, end)
+    let w: u8 = (k & 7).to_u8()
+    let n: u64 = k >> 3
+    match w {
+        0 => { let v: u64 = varint(b, mut at, end); return Wire { n, w, v, a: at, z: at } },
+        2 => {
+            let len: u64 = varint(b, mut at, end)
+            if len <= end - at { let a: u64 = at; at += len; return Wire { n, w, v: 0, a, z: a + len } }
+        },
+        1 | 5 => {
+            let len: u64 = if w == 1 { 8 } else { 4 }
+            if len <= end - at { let v: u64 = little(b, at, len); at += len; return Wire { n, w, v, a: at - len, z: at } }
+        },
+        _ => {},
+    }
+    at = end
+    NO_WIRE
+}
+fn little(b: Vec<u8>, at: u64, len: u64) -> u64 { let v: u64 = 0; for i in 0..len { v = v | (b[at + i].to_u64() << (i * 8)) }; v }
+/// The field at the end of a path of numbers, or `NO_WIRE`.
+fn dig(b: Vec<u8>, from: Wire, path: [u64]) -> Wire {
+    let f: Wire = from
+    for p in path {
+        let at: u64 = f.a
+        let hit: Wire = NO_WIRE
+        while at < f.z { let x: Wire = wire(b, mut at, f.z); if x.n == p { hit = x; break } }
+        if hit.n == 0 { return NO_WIRE }
+        f = hit
+    }
+    f
+}
+/// What a number says. Negative ones only stand for "not known" here.
+fn Wire.f(x: Wire) -> f64 { if x.n == 0 { 0.0 } else if x.w == 1 { let d: f64 = std.f64.from_bits(x.v); if d > -1.0e18 && d < 1.0e18 { d } else { 0.0 } } else if x.v >> 62 != 0 { 0.0 } else { x.v.to_f64() } }
+fn word(b: Vec<u8>, x: Wire) -> str { if x.w != 2 { return "" }; std.text.from_utf8_lossy(b[x.a..x.z]) }
+
+// ── what it says ────────────────────────────────────────────────────────────────────────────
+
+/// One frame of a call tree. `t`: milliseconds in it. Its name and its calls are still in the bytes.
+@derive(Copy) struct Frame { ca: u64, cz: u64, ma: u64, mz: u64, da: u64, dz: u64, line: u64, t: f64, ra: u64, rz: u64 }
+
+fn sum_of(b: Vec<u8>, f: Wire) -> f64 {
+    if f.w == 1 { return f.f() }
+    let s: f64 = 0.0
+    let at: u64 = f.a
+    while at + 8 <= f.z { let d: f64 = std.f64.from_bits(little(b, at, 8)); if d > 0.0 && d < 1.0e15 { s += d }; at += 8 }
+    s
+}
+fn frame_of(b: Vec<u8>, m: Wire) -> Frame {
+    let x: Frame = Frame { ca: 0, cz: 0, ma: 0, mz: 0, da: 0, dz: 0, line: 0, t: 0.0, ra: 0, rz: 0 }
+    let at: u64 = m.a
+    while at < m.z {
+        let f: Wire = wire(b, mut at, m.z)
+        match f.n { 3 => { x.ca = f.a; x.cz = f.z }, 4 => { x.ma = f.a; x.mz = f.z }, 6 => x.line = f.v, 7 => { x.da = f.a; x.dz = f.z }, 8 => x.t += sum_of(b, f), 9 => { x.ra = f.a; x.rz = f.z }, _ => {} }
+    }
+    x
+}
+struct Strand { name: str, t: f64, all: Vec<Frame>, roots: Vec<u64> }
+fn refs_of(b: Vec<u8>, a: u64, z: u64, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = a
+    while at < z { let i: u64 = varint(b, mut at, z); if i < most { out.push(i) } }
+    out
+}
+fn strand_of(b: Vec<u8>, m: Wire) -> Strand {
+    let s: Strand = Strand { name: "", t: 0.0, all: [], roots: [] }
+    let r: Wire = NO_WIRE
+    let at: u64 = m.a
+    while at < m.z {
+        let f: Wire = wire(b, mut at, m.z)
+        match f.n { 1 => s.name = word(b, f), 3 => s.all.push(frame_of(b, f)), 4 => s.t += sum_of(b, f), 5 => r = f, _ => {} }
+    }
+    s.roots = refs_of(b, r.a, r.z, s.all.len())
+    move s
+}
+
+/// Ends of names of calls that only wait: for time to pass, for another thread or for something to read.
+priv const WAITS: [str; 27] = ["Unsafe.park", "notifyAddrChange0", "GetQueuedCompletionStatus0", "Thread.sleep", "Thread.sleep0", "Thread.sleepNanos0", "Object.wait", "Object.wait0", "Thread.yield", "Thread.yield0", "Poll.wait", "Poll.poll", "KQueue.poll", "Net.poll", "Net.accept", "Reference.waitForReferencePendingList", "getQueuedCompletionStatus", "GetQueuedCompletionStatus", "SocketDispatcher.read0", "FileInputStream.readBytes", "waitForProcessExit0", "Thread.onSpinWait", "SDL_Delay", "SDL_WaitEvent", "glfwWaitEvents", "ReadDirectoryChangesW", "socketRead0"]
+/// Calls that wait for the graphics card or the screen, whatever happens inside of them.
+priv const SCREEN: [str; 13] = ["glfwSwapBuffers", "SDL_GL_SwapWindow", "nSwapBuffers", "vkAcquireNextImageKHR", "vkQueuePresentKHR", "vkWaitForFences", "vkWaitSemaphores", "vkDeviceWaitIdle", "vkQueueWaitIdle", "glClientWaitSync", "glFinish", "limitDisplayFPS", "Display.sync"]
+fn only_waits(call: str) -> bool { for w in WAITS { if call.ends_with(w) { return true } }; false }
+fn for_screen(call: str) -> bool { for w in SCREEN { if call.ends_with(w) { return true } }; false }
+
+/// A method as a person would say it, and the mod whose mixin it is.
+/// `wrapOperation$cnf000$polydium$anotherFrameFollows` is polydium's `anotherFrameFollows`.
+fn tidy(m: str) -> (str, str) {
+    if !m.contains("$") { return (m.clone(), "") }
+    let p: Vec<str> = cut_list(m, "$")
+    if p.len() >= 4 && p[1].len() >= 6 && p[1].ends_with("000") { return (p[3].clone(), p[2].clone()) }
+    if p[0].is_empty() || p[0] == "mixinextras" { return (if p.len() > 2 && p[1] == "bridge" { p[2].clone() } else { m.clone() }, "") }
+    if p[0] == "lambda" && p.len() > 1 { return ("${p[1]} (inside)", "") }
+    (p[0].clone(), "")
+}
+/// The last part of a class, without what Java adds to it.
+fn class_word(c: str) -> str {
+    let from: u64 = 0
+    let to: u64 = c.len()
+    for i in 0..c.len() { let k: u8 = c.byte(i); if k == 47 || k == 36 && i + 1 < c.len() && c.byte(i + 1) == 36 { to = i; break }; if k == 46 { from = i + 1 } }
+    c[from..to].clone()
+}
+/// A library that came inside of a mod: `org_jetbrains_kotlin_kotlin-stdlib`.
+fn is_library(s: str) -> bool { for k in ["org_", "com_", "io_", "net_", "androidx_", "dev_", "gg_", "it_", "me_"] { if s.starts_with(k) { return true } }; false }
+
+struct Tally { names: Vec<str>, of: Vec<str>, sums: Vec<f64>, at: Map<str, u64> }
+fn no_tally() -> Tally { Tally { names: [], of: [], sums: [], at: Map.new<str, u64>() } }
+fn Tally.add(mut t: Tally, name: str, of: str, x: f64) {
+    let k: str = "$name\n$of"
+    if t.at.get_view(k) is .Some(i) { t.sums[i] += x; return }
+    t.at.insert(k, t.names.len())
+    t.names.push(name.clone())
+    t.of.push(of.clone())
+    t.sums.push(x)
+}
+/// The biggest ones as JSON, with their part of `whole` in percent.
+fn Tally.top(t: Tally, most: u64, least: f64, whole: f64) -> str {
+    let o: Vec<u64> = []
+    for i in 0..t.sums.len() { if t.sums[i] / whole * 100.0 >= least { o.push(i) } }
+    o.sort_by() { (a: u64, b: u64) -> std.Ordering => if t.sums[a] > t.sums[b] { .Less } else if t.sums[a] < t.sums[b] { .Greater } else { .Equal } }
+    let out: str = "["
+    for j in 0..std.num.min(most, o.len()) { if j > 0 { out.push(",") }; out.push(obj(["n", quote(t.names[o[j]]), "s", quote(t.of[o[j]]), "p", tenth(t.sums[o[j]] / whole * 100.0)])) }
+    out.push("]")
+    out
+}
+/// One place after the point, as JSON.
+fn tenth(x: f64) -> str { let n: i64 = std.f64.round(std.num.clamp(x, 0.0, 1.0e12) * 10.0).to_i64(); "${n / 10}.${n % 10}" }
+
+struct Sources { classes: Map<str, str>, methods: Map<str, str>, lines: Map<str, str> }
+/// Which mod a call is from, or nothing for the game, Java and the loader.
+fn Sources.mod_of(s: Sources, c: str, m: str, desc: str, line: u64) -> str {
+    let hit: str = ""
+    if line > 0 { if s.lines.get_view("$c;$line") is .Some(x) { hit = x.to_owned() } }
+    if hit.is_empty() { if s.methods.get_view("$c;$m;$desc") is .Some(x) { hit = x.to_owned() } }
+    if hit.is_empty() { if s.classes.get_view(c) is .Some(x) { hit = x.to_owned() } }
+    if hit == "minecraft" || hit == "java" || hit == "fabricloader" || hit == "spark" { "" } else { hit }
+}
+fn is_game(c: str) -> bool { c.starts_with("net.minecraft") || c.starts_with("com.mojang") }
+/// Calls that only pass on what somebody else wanted.
+fn is_glue(c: str) -> bool { c.starts_with("java.") || c.starts_with("jdk.") || c.starts_with("sun.") || c.starts_with("org.lwjgl.") || c.starts_with("com.llamalad7.") || c.starts_with("kotlin.") }
+
+const GAME: str = "Minecraft"
+
+/// A frame on the way down: whose it is, the last call worth naming, and whether something above waits.
+struct Step { i: u64, who: str, call: str, screen: bool }
+
+/// The thread the game runs on: who does its work, where, and how much of it only waits.
+fn main_strand(b: Vec<u8>, s: Strand, src: Sources) -> str {
+    let mods: Tally = no_tally()
+    let hot: Tally = no_tally()
+    let wait: f64 = 0.0
+    let work: f64 = 0.0
+    let owner: Vec<str> = Vec.filled(s.all.len(), "")
+    let todo: Vec<Step> = []
+    for r in s.roots { todo.push(Step { i: r, who: GAME.clone(), call: "", screen: false }) }
+    let budget: u64 = s.all.len() * 2 + 10
+    while budget > 0 {
+        let .Some(at) = todo.try_pop() else { break }
+        budget -= 1
+        let x: Frame = s.all[at.i]
+        let c: str = std.text.from_utf8_lossy(b[x.ca..x.cz])
+        let m: str = std.text.from_utf8_lossy(b[x.ma..x.mz])
+        let (name, by) = tidy(m)
+        let who: str = src.mod_of(c, m, std.text.from_utf8_lossy(b[x.da..x.dz]), x.line)
+        if who.is_empty() { who = by }
+        owner[at.i] = if !who.is_empty() { who.clone() } else if is_game(c) { GAME.clone() } else { "" }
+        let glue: bool = is_glue(c)
+        if who.is_empty() || glue || is_library(who) && at.who != GAME { who = if is_game(c) { GAME.clone() } else { at.who.clone() } }
+        let call: str = if glue && !at.call.is_empty() { at.call.clone() } else { "${class_word(c)}.$name" }
+        let whole: str = "${class_word(c)}.$m"
+        let screen: bool = at.screen || for_screen(whole)
+        let own: f64 = x.t
+        for k in refs_of(b, x.ra, x.rz, s.all.len()) {
+            own -= s.all[k].t
+            // A tree never leads back up.
+            if s.all[k].t <= x.t + 0.01 { todo.push(Step { i: k, who: who.clone(), call: call.clone(), screen }) }
+        }
+        if own <= 0.0 { continue }
+        if screen || only_waits(whole) { wait += own } else { work += own; mods.add(who, "", own); hot.add(call, who, own) }
+    }
+    let whole: f64 = std.num.max(work, 0.001)
+    let tree: str = "["
+    let seq: u64 = 0
+    let n: u64 = 0
+    for r in s.roots { let one: str = branch(b, s, owner, r, 0, mut seq); if !one.is_empty() { if n > 0 { tree.push(",") }; tree.push(one); n += 1 } }
+    tree.push("]")
+    obj(["name", quote(s.name), "work", tenth(work / std.num.max(s.t, 0.001) * 100.0), "wait", tenth(wait / std.num.max(s.t, 0.001) * 100.0), "mods", mods.top(40, 0.2, whole), "hot", hot.top(25, 0.3, whole), "tree", tree])
+}
+/// A call and those in it, without the ones that only hand on to a single other one.
+fn branch(b: Vec<u8>, s: Strand, owner: Vec<str>, start: u64, deep: u64, mut seq: u64) -> str {
+    let least: f64 = s.t * 0.01
+    let i: u64 = start
+    let hops: u64 = 0
+    // The last one that isn't only Java handing something on.
+    let named: u64 = start
+    let kids: Vec<u64> = []
+    loop {
+        if s.all[i].t < least || seq > 1200 { return "" }
+        kids.clear()
+        for k in refs_of(b, s.all[i].ra, s.all[i].rz, s.all.len()) { if s.all[k].t >= least && s.all[k].t <= s.all[i].t + 0.01 { kids.push(k) } }
+        if kids.len() != 1 || s.all[kids[0]].t < s.all[i].t * 0.96 || hops > 4000 { break }
+        i = kids[0]
+        hops += 1
+        if !is_glue(std.text.from_utf8_lossy(b[s.all[i].ca..s.all[i].cz])) { named = i }
+    }
+    kids.sort_by() { (p: u64, q: u64) -> std.Ordering => if s.all[p].t > s.all[q].t { .Less } else if s.all[p].t < s.all[q].t { .Greater } else { .Equal } }
+    let last: str = "${class_word(std.text.from_utf8_lossy(b[s.all[i].ca..s.all[i].cz]))}.${std.text.from_utf8_lossy(b[s.all[i].ma..s.all[i].mz])}"
+    let x: Frame = s.all[named]
+    let (name, _) = tidy(std.text.from_utf8_lossy(b[x.ma..x.mz]))
+    seq += 1
+    let me: u64 = seq
+    let in_: str = "["
+    let n: u64 = 0
+    if deep < 40 { for k in kids { let one: str = branch(b, s, owner, k, deep + 1, mut seq); if !one.is_empty() { if n > 0 { in_.push(",") }; in_.push(one); n += 1 } } }
+    in_.push("]")
+    obj(["i", "$me", "n", quote("${class_word(std.text.from_utf8_lossy(b[x.ca..x.cz]))}.$name"), "s", quote(owner[named]), "w", if only_waits(last) || for_screen(last) { "true" } else { "false" }, "p", tenth(s.all[i].t / std.num.max(s.t, 0.001) * 100.0), "k", in_])
+}
+
+fn gb(n: f64) -> str { let t: i64 = std.f64.round(n / 107374182.4).to_i64(); if n < 1073741824.0 { "${std.f64.round(n / 1048576.0).to_i64()} MB" } else { "${t / 10}.${t % 10} GB" } }
+fn pc(x: f64) -> str { "${std.f64.round(x * 100.0).to_i64()} %" }
+fn ms(x: f64) -> str { if x >= 10.0 { "${std.f64.round(x).to_i64()} ms" } else { "${tenth(x)} ms" } }
+
+struct Report { facts: Vec<str>, notes: Vec<str> }
+fn Report.fact(mut t: Report, k: str, v: str) { if !v.trim().is_empty() { t.facts.push(k.clone()); t.facts.push(v.trim()) } }
+fn Report.note(mut t: Report, tone: u8, title: str, s: str) { t.notes.push(obj(["tone", "$tone", "t", quote(title), "s", quote(s)])) }
+
+/// The computer and the game: what they are, and what about them is bad.
+fn vitals(b: Vec<u8>, ps: Wire, ss: Wire, client: bool, mut t: Report) {
+    let (os, arch) = (word(b, dig(b, ss, [5, 2])), word(b, dig(b, ss, [5, 1])))
+    t.fact("System", os)
+    t.fact("Architecture", if arch_word(arch).is_empty() { arch } else { arch_word(arch) })
+    let cpu: str = word(b, dig(b, ss, [1, 4]))
+    t.fact("Processor", "${cpu.trim()}${if dig(b, ss, [1, 1]).f() > 0.0 { ", ${dig(b, ss, [1, 1]).f().to_i64()} threads" } else { "" }}")
+    let (ram, all) = (dig(b, ss, [2, 1, 1]).f(), dig(b, ss, [2, 1, 2]).f())
+    if all > 0.0 {
+        t.fact("Memory", "${gb(ram)} of ${gb(all)} used")
+        if ram / all >= 0.85 { t.note(if ram / all >= 0.93 { BAD } else { NOTE }, "The computer's memory is nearly full", "${gb(ram)} of ${gb(all)} are in use by everything together. That makes games stutter.") }
+    }
+    let (heap, most) = (dig(b, ps, [1, 1, 1]).f(), dig(b, ps, [1, 1, 4]).f())
+    if most > 0.0 {
+        t.fact("Given to the game", "${gb(most)}, ${gb(heap)} used")
+        if heap / most >= 0.88 { t.note(BAD, "The game is short of memory", "${gb(heap)} of the ${gb(most)} it may use were in use.") }
+        else if most < 2.0e9 { t.note(NOTE, "The game gets little memory", "Only ${gb(most)}.") }
+        if all > 0.0 && most > all * 0.62 { t.note(NOTE, "The game may take most of the computer's memory", "${gb(most)} of ${gb(all)}. Less leaves room for everything else.") }
+    }
+    let (own, sys) = (dig(b, ss, [1, 2, 1]).f(), dig(b, ss, [1, 3, 1]).f())
+    if sys > 0.0 { t.fact("CPU use", "${pc(sys)}, ${pc(own)} by the game") }
+    if sys >= 0.9 { t.note(BAD, "The CPU is maxed out", "${pc(sys)} in use, ${pc(own)} by the game.") } else if sys >= 0.5 && own < sys * 0.5 { t.note(NOTE, "Another program is using the CPU", "${pc(sys)} in use, but only ${pc(own)} by the game.") }
+    let (tps, want) = (dig(b, ps, [4, 1]).f(), dig(b, ps, [4, 4]).f())
+    if want <= 0.0 { want = 20.0 }
+    let (p95, worst, mid) = (dig(b, ps, [5, 1, 5]).f(), dig(b, ps, [5, 1, 2]).f(), dig(b, ps, [5, 1, 4]).f())
+    if tps > 0.0 {
+        t.fact("Ticks a second", "${tenth(tps)} of ${want.to_i64()}")
+        if tps < want * 0.92 { t.note(BAD, if client { "The game can't keep up" } else { "The server can't keep up" }, "${tenth(tps)} ticks a second instead of ${want.to_i64()}.") }
+    }
+    if worst > 0.0 {
+        t.fact("Time per tick", "${ms(mid)} usually, ${ms(worst)} at worst")
+        if p95 >= 50.0 { t.note(BAD, "Slow ticks", "One in twenty takes longer than ${ms(p95)}. A tick has 50 ms.") } else if worst >= 200.0 { t.note(NOTE, "Lag spikes", "The slowest tick of the last minute took ${ms(worst)}.") }
+    }
+    if dig(b, ps, [8, 1]).f() > 0.0 { t.fact("Entities", "${dig(b, ps, [8, 1]).f().to_i64()}") }
+    // Pauses to clean up memory. G1's concurrent part doesn't stop the game.
+    let up: f64 = std.num.max(dig(b, ss, [7]).f(), 1.0)
+    let at: u64 = ss.a
+    while at < ss.z {
+        let e: Wire = wire(b, mut at, ss.z)
+        if e.n != 3 { continue }
+        let name: str = word(b, dig(b, e, [1]))
+        let (n, avg) = (dig(b, e, [2, 1]).f(), dig(b, e, [2, 2]).f())
+        if n < 1.0 || name.contains("Concurrent") || name.contains("Cycles") { continue }
+        t.fact(name, "${n.to_i64()} times, ${ms(avg)} each")
+        if avg >= 100.0 && n >= 2.0 || avg * n / up > 0.05 { t.note(BAD, "Cleaning up memory stops the game", "$name ran ${n.to_i64()} times for ${ms(avg)} each.") }
+    }
+    t.fact("Java", "${word(b, dig(b, ss, [6, 2]))} ${word(b, dig(b, ss, [6, 1]))}")
+    if up > 60000.0 { t.fact("Running for", span(up / 1000.0, true)) }
+}
+
+/// Everything the page shows. `ctype` tells a profile from a health report and a heap summary.
+pub fn spark_digest(b: Vec<u8>, ctype: str) -> str {
+    let all: Wire = Wire { n: 1, w: 2, v: 0, a: 0, z: b.len() }
+    if ctype.contains("heap") { return "{\"kind\":\"heap\"}" }
+    let meta: Wire = dig(b, all, [1])
+    if meta.w != 2 { return "{\"kind\":\"\"}" }
+    let health: bool = ctype.contains("health")
+    let (pf, ps, ss) = if health { (dig(b, meta, [2]), dig(b, meta, [3]), dig(b, meta, [4])) } else { (dig(b, meta, [7]), dig(b, meta, [8]), dig(b, meta, [9])) }
+    let client: bool = dig(b, pf, [1]).v == 1
+    let t: Report = Report { facts: [], notes: [] }
+    let from: f64 = if health { dig(b, meta, [5]).f() } else { dig(b, meta, [2]).f() }
+    let to: f64 = if health { from } else { dig(b, meta, [11]).f() }
+    if !health && to > from && to - from < 30000.0 { t.note(NOTE, "A short recording", "Only ${((to - from) / 1000.0).to_i64()} seconds. That says little about lag that comes and goes.") }
+    vitals(b, ps, ss, client, mut t)
+    let names: Map<str, str> = Map.new<str, str>()
+    let list: str = "["
+    let n: u64 = 0
+    let at: u64 = meta.a
+    while at < meta.z {
+        let e: Wire = wire(b, mut at, meta.z)
+        if e.n != (if health { 7 } else { 13 }) || e.w != 2 { continue }
+        let id: str = word(b, dig(b, e, [1]))
+        let name: str = word(b, dig(b, e, [2, 1]))
+        if id.is_empty() || dig(b, e, [2, 5]).v == 1 { continue }
+        if !name.is_empty() { names.insert(id.clone(), name.clone()) }
+        if is_library(id) { continue }
+        if n > 0 { list.push(",") }
+        list.push(obj(["n", quote(id), "v", quote(word(b, dig(b, e, [2, 2])))]))
+        n += 1
+    }
+    list.push("]")
+
+    let src: Sources = Sources { classes: Map.new<str, str>(), methods: Map.new<str, str>(), lines: Map.new<str, str>() }
+    let main: str = ""
+    let best: f64 = -1.0
+    let busy: Tally = no_tally()
+    let spans: Vec<(f64, str)> = []
+    if !health {
+        at = 0
+        while at < b.len() {
+            let e: Wire = wire(b, mut at, b.len())
+            if e.n < 3 || e.n > 5 || e.w != 2 { continue }
+            let (k, v) = (word(b, dig(b, e, [1])), word(b, dig(b, e, [2])))
+            match e.n { 3 => src.classes.insert(k, v), 4 => src.methods.insert(k, v), _ => src.lines.insert(k, v) }
+        }
+        at = 0
+        while at < b.len() {
+            let e: Wire = wire(b, mut at, b.len())
+            if e.n == 7 {
+                let w: Wire = dig(b, e, [2])
+                let s: f64 = dig(b, w, [11]).f()
+                spans.push((s, obj(["at", tenth(std.num.max(0.0, s - from) / 1000.0), "secs", tenth(dig(b, w, [13]).f() / 1000.0), "tps", tenth(dig(b, w, [4]).f()), "worst", tenth(dig(b, w, [6]).f()), "mid", tenth(dig(b, w, [5]).f()), "cpu", tenth(dig(b, w, [3]).f() * 100.0), "entities", tenth(dig(b, w, [8]).f())])))
+                continue
+            }
+            if e.n != 2 { continue }
+            let s: Strand = strand_of(b, e)
+            if s.t <= 0.0 { continue }
+            let rank: f64 = if s.name == "Render thread" || s.name == "Client thread" { if client { 3.0 } else { 1.0 } } else if s.name == "Server thread" { 2.0 } else { 0.0 }
+            if rank > best { best = rank; main = main_strand(b, s, src) }
+            // How much of its time a thread really does something.
+            let on: f64 = 0.0
+            for x in s.all {
+                let own: f64 = x.t
+                for k in refs_of(b, x.ra, x.rz, s.all.len()) { own -= s.all[k].t }
+                if own <= 0.0 { continue }
+                if !only_waits("${std.text.from_utf8_lossy(b[x.ca..x.cz])}.${std.text.from_utf8_lossy(b[x.ma..x.mz])}") { on += own }
+            }
+            if !s.name.starts_with("spark-") { busy.add(s.name, "", on) }
+        }
+    }
+    spans.sort_by() { (p: (f64, str), q: (f64, str)) -> std.Ordering => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+    let win: str = "["
+    for i in 0..spans.len() { if i > 0 { win.push(",") }; win.push(spans[i].1) }
+    win.push("]")
+    let names_: str = "{"
+    let c: u64 = 0
+    for k in names.keys_view() { if names.get_view(k) is .Some(v) { if c > 0 { names_.push(",") }; names_.push(quote(k)); names_.push(":"); names_.push(quote(v)); c += 1 } }
+    names_.push("}")
+    let notes: str = "["
+    for i in 0..t.notes.len() { if i > 0 { notes.push(",") }; notes.push(t.notes[i]) }
+    notes.push("]")
+    obj([
+        "kind", quote(if health { "health" } else { "profile" }), "by", quote(word(b, dig(b, meta, [1, 2]))), "at", tenth(from / 1000.0), "secs", tenth(std.num.max(0.0, to - from) / 1000.0),
+        "comment", quote(if health { "" } else { word(b, dig(b, meta, [6])) }), "minecraft", quote(word(b, dig(b, pf, [4]))), "loader", quote("${word(b, dig(b, pf, [2]))} ${word(b, dig(b, pf, [3]))}"), "client", if client { "true" } else { "false" },
+        "facts", quotes(t.facts), "notes", notes, "main", if main.is_empty() { "null" } else { main }, "threads", busy.top(12, 2.0, std.num.max(to - from, 1.0)), "windows", win, "mods", list, "names", names_, "vm", quote(own_options(word(b, dig(b, ss, [6, 4])), false)),
+    ])
+}
+
+test "tidy names" {
+    assert tidy("wrapOperation$$cnf000$$polydium$$anotherFrameFollows").0 == "anotherFrameFollows"
+    assert tidy("wrapOperation$$cnf000$$polydium$$anotherFrameFollows").1 == "polydium"
+    assert tidy("mixinextras$$bridge$$m_66101954$$357").0 == "m_66101954"
+    assert tidy("m_08357947$$mixinextras$$wrapped$$360").0 == "m_08357947"
+    assert class_word("a.b.Tipper$$$$Lambda/0x0000000038a22c00") == "Tipper"
+    assert class_word("a.b.Tipper$$Inner") == "Tipper$$Inner"
+    assert tenth(6.25) == "6.3"
+}

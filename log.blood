@@ -1,0 +1,693 @@
+/// What a log says, without reading it: how it ended, what the player changed about the modpack, and its
+/// errors, each once. Every finding knows its line, so that a tap can show it in the whole log.
+namespace support
+
+pub const GAME_LOG: u8 = 1
+pub const CRASH_LOG: u8 = 2
+pub const JVM_LOG: u8 = 3
+pub const LAUNCHER_LOG: u8 = 4
+
+/// Something a log says and the line it says it in, from 1.
+pub struct Said { text: str, line: u64 }
+/// An error, however often it's there. `more` is the exception that came with it.
+pub struct Fault { text: str, more: str, n: u64, line: u64, last: u64, warn: bool }
+
+pub struct Digest {
+    path: str
+    rev: u64
+    kind: u8
+    lines: u64
+    /// Names and values, one after the other.
+    facts: Vec<str>
+    /// The modpack's name and version. Empty when the log doesn't say.
+    pack: Said
+    added: Vec<Said>
+    removed: Vec<Said>
+    /// Mods of the pack in another version.
+    swapped: Vec<Said>
+    /// The crash: what it was doing, the exception and what caused it, and the first calls.
+    crash: Said
+    thrown: Said
+    cause: Said
+    calls: Vec<Said>
+    suspects: str
+    /// What Fabric says about mods that don't go together.
+    clash: Vec<Said>
+    faults: Vec<Fault>
+    /// Errors about resource packs and the like, which rarely matter.
+    minor: Vec<Fault>
+    /// A launcher's games: started, and how they ended.
+    games: Vec<Said>
+    warns: u64
+    closed: bool
+    /// How many of the facts are about the computer. They come first.
+    hard: u64
+}
+
+pub fn no_said() -> Said { Said { text: "", line: 0 } }
+pub fn no_digest() -> Digest {
+    Digest { path: "", rev: 0, kind: 0, lines: 0, facts: [], pack: no_said(), added: [], removed: [], swapped: [], crash: no_said(), thrown: no_said(), cause: no_said(), calls: [], suspects: "", clash: [], faults: [], minor: [], games: [], warns: 0, closed: false, hard: 0 }
+}
+
+priv fn Digest.fact(mut g: Digest, k: str, v: str) {
+    let low: str = v.trim().lower()
+    if low.is_empty() || low == "unknown" || low == "<unknown>" { return }
+    let i: u64 = 0
+    while i < g.facts.len() { if g.facts[i] == k { return }; i += 2 }
+    g.facts.push(k.clone())
+    g.facts.push(cut_to(v.trim(), 240))
+}
+pub fn Digest.has_fact(g: Digest, k: str) -> str { let i: u64 = 0; while i + 1 < g.facts.len() { if g.facts[i] == k { return g.facts[i + 1].clone() }; i += 2 }; "" }
+
+fn cut_to(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { "${s[0..s.floor_char_boundary(most)]}…" } }
+/// What follows `k` in `s`, or nothing.
+fn past(s: str, k: str) -> Option<str> { let i: u64 = try { s.find(k)? } catch { _ => return .None }; .Some(s[i + k.len()..].trim()) }
+fn upto(s: str, k: str) -> str { let i: u64 = try { s.find(k)? } catch { _ => return s.clone() }; s[0..i].clone() }
+
+/// The colours of a terminal, which the launcher writes into its log.
+pub fn unstyled(s: str) -> str {
+    if !s.contains("\u{1b}[") { return s.clone() }
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) != 27 || s.byte(i + 1) != 91 { i += 1; continue }
+        out.push(s[from..i])
+        i += 2
+        while i < s.len() && (s.byte(i) >= 48 && s.byte(i) <= 57 || s.byte(i) == 59) { i += 1 }
+        if i < s.len() && s.byte(i) == 109 { i += 1 }
+        from = i
+    }
+    out.push(s[from..])
+    out
+}
+
+const L_NONE: u8 = 0
+const L_LOW: u8 = 1
+const L_WARN: u8 = 2
+const L_ERROR: u8 = 3
+
+/// A line's level and where its words start. Level 0: the line belongs to the one before it.
+fn line_head(s: str) -> (u8, u64) {
+    let n: u64 = s.len()
+    if n < 12 { return (L_NONE, 0) }
+    let c: u8 = s.byte(0)
+    if c == 91 {
+        // [12:41:02] [Render thread/ERROR]: words, or with [the logger/] or (the mod) before them.
+        let i: u64 = 1
+        let end: u64 = std.num.min(n, 160)
+        while i + 4 < end {
+            if s.byte(i) != 47 { i += 1; continue }
+            let level: u8 = match s.byte(i + 1) { 69 | 70 => L_ERROR, 87 => L_WARN, 73 | 68 | 84 => L_LOW, _ => L_NONE }
+            let j: u64 = i + 1
+            while j < end && s.byte(j) >= 65 && s.byte(j) <= 90 { j += 1 }
+            if level == L_NONE || j - i < 5 || j >= end || s.byte(j) != 93 { i += 1; continue }
+            j += 1
+            if j + 1 < n && s.byte(j) == 32 && s.byte(j + 1) == 91 { while j < n && s.byte(j) != 93 { j += 1 }; j += 1 }
+            while j < n && (s.byte(j) == 58 || s.byte(j) == 32) { j += 1 }
+            return (level, std.num.min(j, n))
+        }
+        return (L_NONE, 0)
+    }
+    // 2026-12-30T11:04:41.367012Z  WARN place{more}: place: words
+    if c == 50 && n > 30 && s.byte(4) == 45 && s.byte(10) == 84 {
+        let i: u64 = 19
+        while i < 40 && i < n && s.byte(i) != 32 { i += 1 }
+        while i < n && s.byte(i) == 32 { i += 1 }
+        let level: u8 = if s[i..].starts_with("ERROR") { L_ERROR } else if s[i..].starts_with("WARN") { L_WARN } else { L_LOW }
+        while i < n && s.byte(i) != 32 { i += 1 }
+        while i < n && s.byte(i) == 32 { i += 1 }
+        // Past what it was doing and where: each ends in a colon, and what's in braces isn't looked at.
+        let depth: u64 = 0
+        let j: u64 = i
+        while j < n {
+            let b: u8 = s.byte(j)
+            if b == 123 { depth += 1 } else if b == 125 { if depth > 0 { depth -= 1 } }
+            else if depth == 0 && b == 58 && j + 1 < n && s.byte(j + 1) == 32 {
+                // `place::part: ` goes on without a space in it.
+                i = j + 2
+                let k: u64 = i
+                while k < n && s.byte(k) != 32 && s.byte(k) != 123 { k += 1 }
+                if k >= n || s.byte(k) == 32 && !(s.byte(k - 1) == 58 && (s[i..k].contains("::") || s[i..k].contains("<ip>"))) { break }
+                j = i
+                continue
+            } else if depth == 0 && b == 32 { break }
+            j += 1
+        }
+        return (level, i)
+    }
+    (L_NONE, 0)
+}
+
+/// The same for errors that only differ in numbers, names in quotes, files and the like.
+priv fn shape_of(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(130)
+    let i: u64 = 0
+    let hash: bool = false
+    while i < s.len() && out.len() < 120 {
+        let c: u8 = s.byte(i)
+        if i == 0 || s.byte(i - 1) == 32 {
+            // `minecraft:models/item/torch.json`
+            let j: u64 = i
+            let named: bool = false
+            while j < s.len() && s.byte(j) != 32 { if (s.byte(j) == 58 || s.byte(j) == 47) && j > i && j + 1 < s.len() && s.byte(j + 1) != 32 { named = true }; j += 1 }
+            if named { out.push_byte(42); i = j; hash = false; continue }
+        }
+        if (c == 39 || c == 34) && i + 1 < s.len() {
+            let j: u64 = i + 1
+            while j < s.len() && s.byte(j) != c { j += 1 }
+            if j < s.len() { out.push_byte(c); i = j + 1; hash = false; continue }
+        }
+        if c >= 48 && c <= 57 { if !hash { out.push_byte(35) }; hash = true }
+        else if hash && (c >= 97 && c <= 102 || c == 45 || c == 46) {}
+        else { out.push_byte(c); hash = false }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv const MINOR: [str; 28] = [
+    "item model", "nvalid path", "override list", "ould not force-load", "not get replacement", "pack metadata", "overlays metadata", "Failed to open pack", "invalid key", "blockstate", "exture", "Loading pack config",
+    "No GUI provider registered", "narrator", "Steam Deck", "GL_INVALID", "Invalid operation", "FD_SETSIZE", "Couldn't parse", "Unable to load model", "ound event", "Unable to resolve", "language file", "failed to call cancellable", "advancement", "recipe", "shader uniform", "Report saved to",
+]
+priv fn is_minor(s: str) -> bool { for k in MINOR { if s.contains(k) { return true } }; false }
+
+/// `iris-fabric-1.12.3+mc26.3.jar`: what's before the version, and the version.
+fn jar_parts(s: str) -> (str, str) {
+    let t: str = if s.ends_with(".jar") { s[0..s.len() - 4].clone() } else { s.clone() }
+    let i: u64 = 1
+    while i + 1 < t.len() {
+        let c: u8 = t.byte(i)
+        if c == 45 || c == 95 || c == 32 {
+            let d: u8 = t.byte(i + 1)
+            let rest: view str = t[i + 1..]
+            let v: bool = d >= 48 && d <= 57 || (d == 118 || d == 114) && i + 2 < t.len() && t.byte(i + 2) >= 48 && t.byte(i + 2) <= 57
+            if v { return (t[0..i].lower(), rest.to_owned()) }
+            if (rest.starts_with("mc") || rest.starts_with("MC")) && i + 3 < t.len() && t.byte(i + 3) >= 48 && t.byte(i + 3) <= 57 {
+                // The game's version stands before the mod's.
+                let j: u64 = i + 3
+                while j < t.len() && t.byte(j) != 45 && t.byte(j) != 95 { j += 1 }
+                if j < t.len() { return (t[0..i].lower(), t[j + 1..].clone()) }
+            }
+        }
+        i += 1
+    }
+    (t.lower(), "")
+}
+
+/// A mod that's gone from the pack and there from elsewhere is only another version of it.
+fn Digest.pair_up(mut g: Digest) {
+    let gone: Vec<Said> = []
+    for r in move std.mem.take(mut g.removed) {
+        let (name, was) = jar_parts(r.text)
+        let hit: Option<u64> = .None
+        for i in 0..g.added.len() {
+            let a: view str = g.added[i].text
+            // `iris 1.12.3+mc26.3 (iris-fabric-1.12.3+mc26.3.jar)`
+            let jar: str = if past(a, " (") is .Some(x) { if x.ends_with(")") { x[0..x.len() - 1].clone() } else { x } } else { a.to_owned() }
+            let (other, _) = jar_parts(jar)
+            if other == name { hit = .Some(i) }
+        }
+        if hit is .Some(i) {
+            let a: Said = g.added[i].clone()
+            let _ = g.added.try_remove(i)
+            let own: str = upto(a.text, " (")
+            let id: str = upto(own, " ")
+            let now: str = if past(own, " ") is .Some(v) { v } else { "" }
+            g.swapped.push(Said { text: "$id  ${if was.is_empty() { "?" } else { was }} → ${if now.is_empty() { "?" } else { now }}", line: a.line })
+        } else { gone.push(move r) }
+    }
+    g.removed = move gone
+}
+
+/// A call without the loader's names before it.
+fn bare_call(s: str) -> str {
+    let t: str = s.trim()
+    if t.starts_with("at ") { t = t[3..].clone() }
+    let cut: u64 = 0
+    for i in 0..t.len() { let c: u8 = t.byte(i); if c == 40 { break }; if c == 47 && i + 1 < t.len() { let rest: view str = t[i + 1..]; if !rest.starts_with("0x") { cut = i + 1 } } }
+    t[cut..].clone()
+}
+/// Whether a call says something about who's at fault, unlike Java's own.
+priv fn telling(call: str) -> bool { for k in ["java.", "javax.", "jdk.", "sun.", "kotlin.", "kotlinx.", "org.spongepowered.", "com.llamalad7."] { if call.starts_with(k) { return false } }; true }
+fn is_thrown(s: str) -> bool {
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) != 58 && s.byte(end) != 32 { end += 1 }
+    let w: view str = s[0..end]
+    w.contains(".") && (w.ends_with("Exception") || w.ends_with("Error") || w.ends_with("Throwable") || w.contains("Exception$") || w.ends_with("Failure"))
+}
+
+const IN_NONE: u8 = 0
+const IN_REMOVED: u8 = 1
+const IN_ADDED: u8 = 2
+const IN_CLASH: u8 = 3
+
+/// What a line says when the game goes down without a crash report of its own: Fabric's words for a crash
+/// while starting, and the game's. Nothing when it's any other line.
+fn fell_words(all: str, error: bool) -> str {
+    // The loader may stand before it: `(FabricLoader) Minecraft has crashed!`
+    let m: str = if all.starts_with("(") { if past(all, ") ") is .Some(x) { x } else { all.clone() } } else { all.clone() }
+    if m.contains("#@!@# Game crashed") { return "Minecraft crashed" }
+    if !error { return "" }
+    if m.starts_with("Minecraft has crashed!") { return "Minecraft crashed" }
+    if m.starts_with("A mod crashed on startup!") { return "A mod crashed while starting" }
+    if m.starts_with("Failed to start Minecraft!") { return "Minecraft couldn't start" }
+    if m.contains("Unreported exception thrown") || m.contains("Reported exception thrown") { return "Minecraft crashed" }
+    if m.starts_with("Uncaught exception in thread \"") { for w in ["main\"", "Render thread\"", "Client thread\"", "Server thread\""] { if m[29..].starts_with(w) { return "Minecraft crashed" } } }
+    ""
+}
+priv const WRAPPED: str = "net.fabricmc.loader.impl.FormattedException"
+
+fn digest_of(s: str, name: str) -> Digest {
+    let g: Digest = no_digest()
+    let low_name: str = name.lower()
+    let spots: Map<str, u64> = Map.new<str, u64>()
+    let all: Vec<Fault> = []
+    // Which error the lines without a head belong to, and which block they're in.
+    let open: Option<u64> = .None
+    let part: u8 = IN_NONE
+    // 0 outside a crash report, 1 before its description, 2 before the exception, 3 in its calls, 4 after.
+    let rep: u8 = 0
+    let frame: bool = false
+    // Below a line that says the game went down, and whether the calls of another cause begin.
+    let fell: bool = false
+    let fresh: bool = false
+    let from: u64 = 0
+    let n: u64 = s.len()
+    let line: u64 = 0
+    while from < n {
+        let to: u64 = from
+        while to < n && s.byte(to) != 10 { to += 1 }
+        let end: u64 = if to > from && s.byte(to - 1) == 13 { to - 1 } else { to }
+        let a: u64 = from
+        from = to + 1
+        line += 1
+        if end == a { if rep == 3 && !g.thrown.text.is_empty() && !g.calls.is_empty() { rep = 4 }; continue }
+        // Nothing worth finding is that far into a line.
+        let l: view str = s[a..s.floor_char_boundary(std.num.min(end, a + 1200))]
+        let (level, at) = line_head(l)
+        let b0: u8 = l.byte(0)
+
+        if level != L_NONE {
+            open = .None
+            part = IN_NONE
+            fell = false
+            if g.kind == 0 { g.kind = if b0 == 91 { GAME_LOG } else { LAUNCHER_LOG } }
+            if rep > 0 { rep = 4 }
+            let m: view str = l[at..]
+            if level == L_WARN { g.warns += 1 }
+            if g.kind == GAME_LOG {
+                let words: str = fell_words(m.to_owned(), level == L_ERROR)
+                // A crash report before it says more.
+                if !words.is_empty() { if g.crash.line == 0 { g.crash = Said { text: words, line }; fell = true; fresh = false }; continue }
+            }
+            if level == L_ERROR || level == L_WARN && g.kind == LAUNCHER_LOG {
+                if m.contains("Incompatible mods found") { part = IN_CLASH; continue }
+                if m.trim().is_empty() { continue }
+                let words: str = if g.kind == LAUNCHER_LOG { unstyled(m.to_owned()) } else { m.to_owned() }
+                let k: str = shape_of(words)
+                if spots.get_view(k) is .Some(i) { all[i].n += 1; all[i].last = line; all[i].line = line; open = .None }
+                else { spots.insert(k, all.len()); all.push(Fault { text: cut_to(words.trim(), 400), more: "", n: 1, line, last: line, warn: level == L_WARN }); open = .Some(all.len() - 1) }
+                continue
+            }
+            if g.kind == LAUNCHER_LOG { g.launcher_line(m, line); continue }
+            g.game_line(m, line)
+            continue
+        }
+
+        // Lines without a head: lists, crash reports, stack traces.
+        if l.starts_with("---- Minecraft Crash Report") { rep = 1; if g.kind == 0 { g.kind = CRASH_LOG }; g.crash = Said { text: "Crashed", line }; g.thrown = no_said(); g.cause = no_said(); g.calls.clear(); g.suspects = ""; open = .None; continue }
+        if b0 == 35 && l.contains("A fatal error has been detected by the Java") { g.kind = JVM_LOG; g.crash = Said { text: "Java itself crashed", line }; continue }
+        if g.kind == JVM_LOG {
+            if b0 == 35 && g.thrown.text.is_empty() && (l.contains("EXCEPTION_") || l.contains("SIG")) { g.thrown = Said { text: upto(l[1..].trim(), " at pc"), line } }
+            else if l.starts_with("# Problematic frame") { frame = true }
+            else if frame { frame = false; g.cause = Said { text: "In ${l[1..].trim()}", line } }
+            else if l.starts_with("Command Line: ") { g.options(l[14..].clone()) }
+            else if l.starts_with("Host: ") {
+                // The processor, its cores, the memory and the system, all in one.
+                let t: str = l[6..].trim()
+                g.fact("Processor", upto(t, ", "))
+                if past(t, "G, ") is .Some(x) { g.fact("System", x) }
+            }
+            else if l.starts_with("# Java VM: ") { g.fact("Platform", l[11..]) }
+            else if l.starts_with("# JRE version: ") { g.fact("Java", l[15..]) }
+            else if g.calls.len() < 14 && (l.starts_with("C  [") || l.starts_with("J ") || l.starts_with("j ") || l.starts_with("V  [")) { g.calls.push(Said { text: cut_to(l.to_owned(), 200), line }) }
+            continue
+        }
+        if rep == 1 { if l.starts_with("Description: ") { g.crash = Said { text: cut_to(l[13..].trim(), 300), line: g.crash.line }; rep = 2 }; continue }
+        if rep == 2 { g.thrown = Said { text: cut_to(l.trim(), 500), line }; rep = 3; continue }
+        if rep == 3 {
+            if l.starts_with("A detailed walkthrough") { rep = 4; continue }
+            if l.starts_with("Caused by: ") { g.cause = Said { text: cut_to(l[11..].trim(), 500), line }; continue }
+            let t: str = l.trim()
+            if t.starts_with("at ") { let c: str = bare_call(t); if g.calls.len() < 8 && telling(c) { g.calls.push(Said { text: cut_to(c, 200), line }) } }
+            else if g.calls.is_empty() && !t.starts_with("...") && g.cause.text.is_empty() && g.thrown.text.len() < 400 { g.thrown.text.push(" "); g.thrown.text.push(t) }
+            continue
+        }
+        if rep == 4 { g.report_line(l.trim()); if b0 != 45 { continue } }
+
+        if g.pack.line > 0 && (l.starts_with("Removed mods (") || l.starts_with("External mods (")) { part = if b0 == 82 { IN_REMOVED } else { IN_ADDED }; continue }
+        if part == IN_REMOVED && b0 == 9 { let t: str = l.trim(); g.removed.push(Said { text: if t.ends_with(".jar") { t[0..t.len() - 4].clone() } else { t }, line }); continue }
+        if part == IN_ADDED && b0 == 9 { g.added.push(Said { text: l.trim(), line }); continue }
+        if part == IN_CLASH {
+            let t: str = l.trim()
+            if t.starts_with("at ") { part = IN_NONE } else if t.starts_with("- ") && g.clash.len() < 30 { g.clash.push(Said { text: cut_to(t[2..].trim(), 400), line }) }
+            continue
+        }
+        // In another language its own wrapping still tells a crash.
+        if !fell && g.crash.line == 0 && g.clash.is_empty() && open.is_some() && l.starts_with(WRAPPED) { g.crash = Said { text: "Minecraft crashed", line: line - 1 }; fell = true; fresh = false }
+        if fell {
+            let t: str = l.trim()
+            if t.starts_with("Caused by: ") { g.cause = Said { text: cut_to(t[11..].clone(), 500), line }; fresh = true }
+            else if t.starts_with("at ") {
+                let c: str = bare_call(t)
+                // The last cause is what went wrong, so its calls are the ones to see.
+                if telling(c) && !c.starts_with("net.fabricmc.loader.") && !c.starts_with("net.minecraft.client.main.") {
+                    if fresh { g.calls.clear(); fresh = false }
+                    if g.calls.len() < 8 { g.calls.push(Said { text: cut_to(c, 200), line }) }
+                }
+            } else if g.thrown.text.is_empty() && is_thrown(t) {
+                let w: str = if t.starts_with("$WRAPPED: ") { t[WRAPPED.len() + 2..].clone() } else { t.clone() }
+                g.thrown = Said { text: cut_to(w, 500), line }
+                if past(w, "provided by '") is .Some(x) { g.suspects = upto(x, "'") }
+            }
+            continue
+        }
+        if open is .Some(i) {
+            let t: str = l.trim()
+            if t.starts_with("Caused by: ") { all[i].more = cut_to(t, 300) }
+            else if all[i].more.is_empty() && is_thrown(t) { all[i].more = cut_to(t, 300) }
+        }
+    }
+    g.lines = line
+    // A log that says nothing about itself at all is some other file.
+    if g.kind == 0 && low_name.starts_with("crash-") && line > 3 { g.kind = CRASH_LOG }
+    g.pair_up()
+    // The last ones are the ones closest to what went wrong.
+    all.sort_by() { (a: Fault, b: Fault) -> std.Ordering => if a.last > b.last { .Less } else if a.last < b.last { .Greater } else { .Equal } }
+    for f in move all { if is_minor(f.text) { g.minor.push(move f) } else { g.faults.push(move f) } }
+    g.computer()
+    move g
+}
+
+/// The kind of processor in the words Java, Windows and Rust have for it.
+pub fn arch_word(s: str) -> str {
+    let t: str = s.lower()
+    if t.contains("aarch64") || t.contains("arm64") { "ARM64" }
+    else if t.contains("amd64") || t.contains("x86_64") || t.contains("x86-64") || t.contains("x64") { "x86-64" }
+    else if t.contains("i386") || t.contains("i686") || t.contains("x86") { "32-bit x86" }
+    else { "" }
+}
+/// Puts what's known about the computer first: system, architecture, processor and graphics.
+priv fn Digest.computer(mut g: Digest) {
+    let sys: str = g.has_fact("System")
+    // Windows and Linux by their real names, when a crash report has them.
+    let long: str = g.has_fact("System name").replace("GNU/Linux ", "").replace(" unknown (unknown)", "")
+    let first: str = upto(sys, " ")
+    if long.is_empty() && !sys.contains("(") { long = match first { "windows" => "Windows", "linux" => "Linux", "macos" => "macOS", _ => "" } }
+    let shown: str = if !long.is_empty() { long } else if !sys.is_empty() { sys.clone() } else { g.has_fact("Platform system").replace("/", " ") }
+    let cpu: str = g.has_fact("Processor")
+    let runs: str = arch_word(sys)
+    if runs.is_empty() { runs = arch_word(g.has_fact("Platform")) }
+    let real: str = arch_word(g.has_fact("Native"))
+    if real.is_empty() && (cpu.starts_with("Apple M") || cpu.contains("Snapdragon") || cpu.contains("Qualcomm")) { real = "ARM64" }
+    let arch: str = if real.is_empty() { runs.clone() } else if runs.is_empty() || runs == real { real.clone() } else { "$real, but this runs as $runs" }
+    let micro: str = g.has_fact("Microarchitecture")
+    if !micro.is_empty() { arch = if arch.is_empty() { micro } else { "$arch, $micro" } }
+    let gpu: str = g.has_fact("Graphics")
+    if gpu.is_empty() { gpu = g.has_fact("Adapter") }
+    let old: Vec<str> = std.mem.take(mut g.facts)
+    g.fact("System", shown)
+    g.fact("Architecture", arch)
+    g.fact("Processor", cpu)
+    g.fact("Graphics", gpu)
+    let i: u64 = 0
+    while i + 1 < old.len() { if old[i] == "Second graphics" { g.fact(old[i], old[i + 1]) }; i += 2 }
+    g.hard = g.facts.len() / 2
+    i = 0
+    while i + 1 < old.len() {
+        let k: view str = old[i]
+        if k != "System name" && k != "Platform" && k != "Platform system" && k != "Native" && k != "Microarchitecture" && k != "Adapter" { g.fact(old[i], old[i + 1]) }
+        i += 2
+    }
+}
+
+/// Java options that the launcher or the game sets by itself. The rest is what somebody changed.
+priv const USUAL: [str; 47] = [
+    "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxGCPauseMillis=50", "-XX:+ExplicitGCInvokesConcurrent", "-XX:+UseCompactObjectHeaders", "-XX:+UnlockExperimentalVMOptions",
+    "-XX:StackShadowPages=32", "-XX:-UseBASE64Intrinsics", "-Xss1M", "-XstartOnFirstThread", "-XX:ErrorFile=", "-XX:HeapDumpPath=MojangTricks", "-Djava.library.path=", "-Djna.tmpdir=", "-Dorg.lwjgl.",
+    "-Dio.netty.", "-Dminecraft.launcher.", "-DFabricMcEmu", "-Dfabric.modsFolder", "-Dfabric.gameVersion", "-Dfabric.gameJarPath", "-Dfabric.fixPackageAccess", "-Dfabric.addMods", "-Doneclient.", "-Donelauncher.",
+    "-Dos.name=", "-Dos.version=", "-Dlog4j.configurationFile=", "-Dlog4j2.", "-Dfile.encoding=", "-Dstdout.encoding=", "-Dstderr.encoding=", "-Dsun.", "-Djava.class.path=", "-Djava.net.", "-Djava.rmi.", "-Dfml.",
+    "--enable-native-access", "--sun-misc-unsafe-memory-access", "--add-exports", "--add-opens", "--add-modules", "--add-reads", "--module-path", "--illegal-access", "-DMC_DEBUG_ENABLED=", "-DMC_DEBUG_PREFER_WAYLAND=",
+]
+/// These have their value after a space.
+priv const WITH_VALUE: [str; 10] = ["-cp", "-classpath", "--class-path", "-p", "--module-path", "--add-exports", "--add-opens", "--add-modules", "--add-reads", "--enable-native-access"]
+
+/// `4G` or `4096M` in megabytes, 0 when it's something else.
+priv fn megs(s: str) -> i64 {
+    if s.len() < 2 { return 0 }
+    let n: i64 = std.num.parse_i64(s[0..s.len() - 1].clone()) ?? 0
+    match s.byte(s.len() - 1) { 71 | 103 => n * 1024, 77 | 109 => n, 75 | 107 => n / 1024, _ => 0 }
+}
+/// `net.minecraft.client.main.Main`: with it the options of Java end and those of the game begin.
+priv fn main_class(s: str) -> bool {
+    let dots: u64 = 0
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b == 46 { dots += 1; continue }
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b == 36) { return false }
+    }
+    dots >= 2
+}
+/// The Java options that differ from what the launcher sets, with a space between them. Reads up to the
+/// game's own arguments and never further: the player's access token is among those.
+fn own_options(s: str, memory: bool) -> str {
+    let bits: Vec<str> = s.split(" ")
+    let (most, zgc) = (0i64, false)
+    for b in bits { if b.starts_with("-Xmx") { most = megs(b[4..].clone()) } else if b == "-XX:+UseZGC" { zgc = true } }
+    let out: str = ""
+    let value: bool = false
+    for b in bits {
+        if b.is_empty() { continue }
+        if value { value = false; continue }
+        for w in WITH_VALUE { if b == w { value = true } }
+        if value { continue }
+        // What doesn't start with a dash is the rest of a folder with a space in its name.
+        if !b.starts_with("-") { if main_class(b) { break }; continue }
+        let usual: bool = false
+        for w in USUAL { if b.starts_with(w) { usual = true } }
+        if b.starts_with("--") && !usual { break }
+        if b.starts_with("-Xmx") && (!memory || most == 4096) { usual = true }
+        if b.starts_with("-Xms") && (megs(b[4..].clone()) == 512 || megs(b[4..].clone()) == most && most < 512) { usual = true }
+        // From 8 GB on the launcher takes this one by itself, on a computer that's fast enough.
+        if zgc && most >= 8192 && (b == "-XX:+UseZGC" || b == "-XX:+ZGenerational" || b == "-XX:SoftMaxHeapSize=${most / 2}M") { usual = true }
+        if usual { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(cut_to(b.clone(), 120))
+    }
+    out
+}
+fn Digest.options(mut g: Digest, s: str) { let own: str = own_options(s, true); if !own.is_empty() { g.fact("Custom Java options", own) } }
+
+/// What the game says about itself while it starts and stops.
+fn Digest.game_line(mut g: Digest, m: str, line: u64) {
+    let n: u64 = m.len()
+    if n < 8 { return }
+    match m.byte(0) {
+        // L
+        76 => {
+            if m.starts_with("Loading Minecraft ") {
+                if past(m, "Minecraft ") is .Some(x) { g.fact("Minecraft", upto(x, " ")) }
+                if past(m, " with ") is .Some(x) { g.fact("Loader", x) }
+            } else if m.starts_with("Loading ") && (m.ends_with(" mods:") || m.ends_with(" mods")) { if past(m, "Loading ") is .Some(x) { g.fact("Mods loaded", upto(x, " ")) } }
+        },
+        // G
+        71 => { if m.starts_with("GPU: ") { g.fact("Graphics", m[5..]) } },
+        // O and N
+        79 => if m.contains(" modpack v") { g.pack = Said { text: m.trim(), line } } else if m.starts_with("OpenGL Renderer: ") { g.fact("Graphics", m[17..]) },
+        78 => if m.contains("modpack found for") { g.pack = Said { text: m.trim(), line } },
+        // B
+        66 => { if m.starts_with("Backend API: ") { g.fact("Graphics", m[13..]) } },
+        // C, U, F and [
+        67 => { if m.starts_with("CPU: ") { g.fact("Processor", m[5..]) } else if m.starts_with("CPU name: ") { g.fact("Processor", m[10..]) } },
+        85 => { if m.starts_with("Using graphics device: ") { g.fact("Graphics", m[23..]) } },
+        70 => { if m.starts_with("Found graphics adapter: ") { if past(m, "name=") is .Some(x) { g.fact("Adapter", upto(x, ", pciVendorId")) } } },
+        91 => {
+            if past(m, "EOSSDK Platform Configuration ") is .Some(x) { g.fact("Platform", x) }
+            else if past(m, "EOSSDK Platform Properties [OS=") is .Some(x) { g.fact("Platform system", upto(x, ",")) }
+        },
+        // S and s
+        83 => {
+            if m.starts_with("Stopping!") { g.closed = true }
+            else if m.starts_with("Selected physical device: ") { g.fact("Graphics", m[26..]) }
+        },
+        115 => if m.starts_with("shutdown requested") { g.closed = true },
+        _ => {},
+    }
+}
+/// "1 bytes (332 MiB) / 2 bytes (2270 MiB) up to 3 bytes (4096 MiB)" is "332 of 4096 MiB used".
+fn short_memory(s: str) -> str {
+    let a: u64 = try { s.find("(")? } catch { _ => return s.clone() }
+    let b: u64 = try { s.find(" MiB)")? } catch { _ => return s.clone() }
+    let c: u64 = try { s.find(" up to ")? } catch { _ => return s.clone() }
+    let most: str = s[c + 7..].clone()
+    let d: u64 = try { most.find("(")? } catch { _ => return s.clone() }
+    let e: u64 = try { most.find(" MiB)")? } catch { _ => return s.clone() }
+    if a >= b || d >= e { return s.clone() }
+    "${s[a + 1..b]} of ${most[d + 1..e]} MiB used"
+}
+/// The details at the end of a crash report.
+fn Digest.report_line(mut g: Digest, t: str) {
+    if t.len() < 6 { return }
+    match t.byte(0) {
+        77 => {
+            if t.starts_with("Minecraft Version: ") { g.fact("Minecraft", t[19..]) }
+            else if t.starts_with("Microarchitecture: ") { g.fact("Microarchitecture", t[19..]) }
+            else if t.starts_with("Memory: ") { g.fact("Memory", short_memory(t[8..].clone())) }
+        },
+        79 => { if t.starts_with("Operating System: ") { g.fact("System", t[18..]) } else if t.starts_with("Operating System Version: ") { g.fact("System name", t[26..]) } },
+        74 => {
+            if t.starts_with("Java Version: ") { g.fact("Java", t[14..]) }
+            else if t.starts_with("JVM Flags: ") { g.options(t[11..].clone()) }
+        },
+        80 => { if t.starts_with("Processor Name: ") { g.fact("Processor", t[16..]) } },
+        71 => { if t.starts_with("Graphics card #0 name: ") { g.fact("Graphics", t[23..]) } else if t.starts_with("GL Caps") {} },
+        66 => { if t.starts_with("Backend API: ") { g.fact("Graphics", t[13..]) } },
+        83 => { if t.starts_with("Suspected Mod") && g.suspects.is_empty() { if past(t, ": ") is .Some(x) { g.suspects = cut_to(x, 300) } } },
+        _ => {},
+    }
+}
+fn Digest.launcher_line(mut g: Digest, m: str, line: u64) {
+    if m.starts_with("OneClient v") { g.fact("Launcher", upto(m, " on ")); if past(m, " on ") is .Some(x) { g.fact("System", x) }; return }
+    if m.starts_with("detected the native CPU architecture") { if past(unstyled(m), "arch=") is .Some(x) { g.fact("Native", upto(x, " ")) }; return }
+    if m.starts_with("Considering Vulkan GPU") { if past(m, "gpu=") is .Some(x) { let k: str = upto(x, " device_type").replace("\"", ""); if g.has_fact("Graphics").is_empty() { g.fact("Graphics", k) } else { g.fact("Second graphics", k) } }; return }
+    if m.starts_with("spawning minecraft") {
+        let t: str = unstyled(m)
+        let dir: str = if past(t, "cwd=") is .Some(x) { x } else { "" }
+        let i: u64 = 0
+        for k in 0..dir.len() { let c: u8 = dir.byte(k); if (c == 47 || c == 92) && k + 1 < dir.len() { i = k + 1 } }
+        let java: str = if past(t, " java=") is .Some(x) { upto(x, " jvm_args") } else { "" }
+        g.games.push(Said { text: "Started ${if dir.is_empty() { "the game" } else { dir[i..].clone() }}", line })
+        g.fact("Java", java)
+        return
+    }
+    if m.starts_with("game exited") {
+        let t: str = unstyled(m)
+        let how: str = if past(t, "outcome=") is .Some(x) { x.replace("\"", "") } else { "" }
+        let secs: str = if past(t, "played_secs=") is .Some(x) { upto(x, " ") } else { "" }
+        g.games.push(Said { text: "Game ended${if secs.is_empty() { "" } else { " after ${span(number(secs), true)}" }}${if how.is_empty() { "" } else { ": $how" }}", line })
+        return
+    }
+    if m.starts_with("shutting the launcher down") { g.closed = true }
+}
+
+test "a game's log" {
+    let g: Digest = digest_of("[15:16:01] [main/INFO]: Loading Minecraft 1.21.11 with Fabric Loader 0.20.1\n[15:16:02] [main/INFO]: Loading 393 mods:\n\t- blur 6.3.1\n[15:16:16] [Worker-23/INFO]: OneClient modpack v2.0.774 (Minecraft 1.21.11)\nRemoved mods (2):\n\ttekst-2.4.0+1.21.11.jar\n\tsodium-fabric-0.9.2+mc26.3.jar\nExternal mods (2):\n\tautotext 0.1.3 (autotext-0.1.3+1.21.11.jar)\n\tsodium 0.9.3+mc26.3 (sodium-fabric-0.9.3+mc26.3.jar)\r\n[15:16:17] [Render thread/ERROR]: Couldn't load x pack metadata: y\n[15:16:18] [Render thread/ERROR]: Broke 12 things\njava.lang.IllegalStateException: no\n\tat a.b.C.d(C.java:1)\nCaused by: java.io.IOException: why\n[15:16:19] [Render thread/ERROR]: Broke 13 things\n[15:16:19] [Render thread/WARN]: careful\n[15:16:20] [Render thread/INFO]: Stopping!\n", "latest.log")
+    assert g.kind == GAME_LOG
+    assert g.has_fact("Minecraft") == "1.21.11"
+    assert g.has_fact("Loader") == "Fabric Loader 0.20.1"
+    assert g.has_fact("Mods loaded") == "393"
+    assert g.pack.line == 4
+    assert g.added.len() == 1
+    assert g.added[0].line == 9
+    assert g.removed.len() == 1
+    assert g.removed[0].text == "tekst-2.4.0+1.21.11"
+    assert g.swapped.len() == 1
+    assert g.swapped[0].text == "sodium  0.9.2+mc26.3 → 0.9.3+mc26.3"
+    assert g.minor.len() == 1
+    assert g.faults.len() == 1
+    assert g.faults[0].n == 2
+    assert g.faults[0].line == 16
+    assert g.faults[0].more == "Caused by: java.io.IOException: why"
+    assert g.warns == 1
+    assert g.closed
+}
+test "a crash" {
+    let g: Digest = digest_of("[1:2:3] [Render thread/ERROR]: Unreported exception thrown!\n---- Minecraft Crash Report ----\n// Hi\n\nTime: x\nDescription: Render Frame\n\njava.lang.NullPointerException: a\n\tat java.base@25/java.util.X.y(X.java:1)\n\tat knot//MC//net.minecraft.A.b(A.java:2)\nCaused by: org.x.YException: z\n\t... 3 more\n\n\nA detailed walkthrough of the error, its code path and all known details is as follows:\n-- System Details --\n\tJava Version: 25.0.5.1, Microsoft\n\tSuspected Mods: Polydium (polydium)\n", "crash-1.txt")
+    assert g.crash.text == "Render Frame"
+    assert g.crash.line == 2
+    assert g.thrown.text == "java.lang.NullPointerException: a"
+    assert g.cause.text == "org.x.YException: z"
+    assert g.cause.line == 11
+    assert g.calls.len() == 1
+    assert g.calls[0].text == "net.minecraft.A.b(A.java:2)"
+    assert g.suspects == "Polydium (polydium)"
+    assert g.has_fact("Java") == "25.0.5.1, Microsoft"
+    let j: Digest = digest_of("#\n# A fatal error has been detected by the Java Runtime Environment:\n#\n#  EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x0, pid=1\n#\n# Problematic frame:\n# C  [nvoglv64.dll+0x1]\n", "hs_err_pid1.log")
+    assert j.kind == JVM_LOG
+    assert j.thrown.text == "EXCEPTION_ACCESS_VIOLATION (0xc0000005)"
+    assert j.cause.text == "In C  [nvoglv64.dll+0x1]"
+    let c: Digest = digest_of("[18:04:53] [main/ERROR]: Incompatible mods found!\nnet.fabricmc.X: Some\nA potential solution:\n\t - Install oneconfigv1, version 1.9.0 or later.\nMore details:\n\t - Mod 'A' requires b\n\tat net.x.Y(Z)\n", "latest.log")
+    assert c.clash.len() == 2
+    assert c.clash[0].text == "Install oneconfigv1, version 1.9.0 or later."
+}
+test "the computer" {
+    let head: str = "---- Minecraft Crash Report ----\nTime: x\nDescription: y\n\njava.lang.X: a\n\tat a.b(C.java:1)\n\nA detailed walkthrough of the error, its code path and all known details is as follows:\n"
+    let g: Digest = digest_of("$head\tMemory: 1\n\tOperating System: Mac OS X (x86_64) version 26.0\n\tProcessor Name: Apple M2\n\tGraphics card #0 name: unknown\n\tBackend API: Apple M2\n", "crash-1.txt")
+    assert g.facts[0] == "System"
+    assert g.has_fact("System") == "Mac OS X (x86_64) version 26.0"
+    assert g.has_fact("Architecture") == "ARM64, but this runs as x86-64"
+    assert g.has_fact("Graphics") == "Apple M2"
+    assert g.hard == 4
+    let h: Digest = digest_of("$head\tOperating System: Linux (amd64) version 7\n\tOperating System Version: GNU/Linux Arch Linux unknown (unknown) build 7\n\tMicroarchitecture: Zen 3\n", "crash-1.txt")
+    assert h.has_fact("System") == "Arch Linux build 7"
+    assert h.has_fact("Architecture") == "x86-64, Zen 3"
+    assert h.hard == 2
+    let k: Digest = digest_of("[1:2:3] [main/INFO]: Loading Minecraft 1.8.9 with Fabric Loader 0.20.1\n[1:2:3] [main/INFO]: Found graphics adapter: D3D[vendor=X, name=Card 7, pciVendorId=0x1]\n[1:2:3] [polyplus-eos/INFO]: [Boot] EOSSDK Platform Configuration windows-dynamic-arm64\n[1:2:3] [polyplus-eos/INFO]: [Boot] EOSSDK Platform Properties [OS=Windows/10.0.26100, ClientId=x]\n", "latest.log")
+    assert k.has_fact("System") == "Windows 10.0.26100"
+    assert k.has_fact("Architecture") == "ARM64"
+    assert k.has_fact("Graphics") == "Card 7"
+    let j: Digest = digest_of("# A fatal error has been detected by the Java Runtime Environment:\n# Java VM: OpenJDK 64-Bit Server VM (25, mixed mode, windows-amd64)\nHost: Example 9 CPU, 16 cores, 31G,  Windows 11 , 64 bit Build 26100\n", "hs_err_pid1.log")
+    assert j.has_fact("Processor") == "Example 9 CPU"
+    assert j.has_fact("System") == "Windows 11 , 64 bit Build 26100"
+    assert j.has_fact("Architecture") == "x86-64"
+}
+test "a launcher's log" {
+    let g: Digest = digest_of("2026-12-30T11:04:41.367120Z  INFO oneclient_core::logger: OneClient v2.16.1 (release) on windows x86_64\n2026-12-30T11:05:08.372598Z  INFO launch_cluster_with{\u{1b}[3mcluster_id\u{1b}[0m\u{1b}[2m=\u{1b}[0m12 a: b}: oneclient_core::game::launch: spawning minecraft process cluster_id=12 java=D:\\j\\javaw.exe jvm_args=29 mc_args=25 cwd=D:\\Games\\clusters\\Permanent\n2026-12-30T11:05:11.839479Z  WARN a{b=c}: oneclient_core::game::session: failed to record: error=closed pool\n2026-12-30T11:05:12.839479Z  INFO x::y: game exited cluster_id=12 played_secs=428 outcome=\"exit code unavailable\"\n", "a.log")
+    assert g.kind == LAUNCHER_LOG
+    assert g.has_fact("Launcher") == "OneClient v2.16.1 (release)"
+    assert g.has_fact("System") == "Windows"
+    assert g.has_fact("Architecture") == "x86-64"
+    assert g.games.len() == 2
+    assert g.games[0].text == "Started Permanent"
+    assert g.faults.len() == 1
+    assert g.faults[0].text == "failed to record: error=closed pool"
+    assert unstyled("a\u{1b}[3mb\u{1b}[0m") == "ab"
+}
+test "Java options" {
+    let usual: str = "-Xms512M -Xmx4096M -XX:+UseG1GC -XX:MaxGCPauseMillis=50 -XX:ErrorFile=C:\\Users\\A B\\hs_err_pid%p.log --add-exports java.base/x=ALL-UNNAMED -Dminecraft.launcher.brand=x"
+    let game: str = "-cp C:\\Users\\A B\\a.jar;C:\\b.jar net.fabricmc.loader.impl.launch.knot.KnotClient --username Example --accessToken SECRET -Dnot=this"
+    assert own_options("$usual $game", true) == ""
+    assert own_options("$usual -XX:+UseZGC -Dmy.flag=1 $game", true) == "-XX:+UseZGC -Dmy.flag=1"
+    // Without a main class it still stops at the game's own.
+    assert own_options("-Xss4M --username Example --accessToken SECRET -Xfoo", true) == "-Xss4M"
+    assert own_options("-Xmx8192M -XX:+UseZGC -XX:SoftMaxHeapSize=4096M -XX:+ZGenerational", false) == ""
+    assert own_options("-Xmx8G -XX:+UseZGC", true) == "-Xmx8G"
+    let g: Digest = digest_of("# A fatal error has been detected by the Java Runtime Environment:\nCommand Line: $usual $game\n", "hs_err_pid1.log")
+    assert g.has_fact("Custom Java options") == ""
+    assert !g.words("x").contains("SECRET")
+}
+test "crashes while starting" {
+    let trace: str = "java.lang.NoClassDefFoundError: net/x/Events\n\tat net.fabricmc.loader.impl.game.X.launch(X.java:1) ~[fabric-loader.jar:?]\n\tat com.example.Mod.start(Mod.java:5) ~[a.jar:?]\nCaused by: java.lang.ClassNotFoundException: net.x.Events\n\tat net.fabricmc.loader.impl.Y.z(Y.java:1)\n\t... 4 more\n"
+    let head: str = "[0:0:1] [main/INFO]: Loading Minecraft 1.8.9 with Fabric Loader 0.20.1\n[0:0:1] [main/WARN]: x\n"
+    let g: Digest = digest_of("$head[0:0:2] [main/ERROR]: Minecraft has crashed!\n$trace", "2026-12-29-1.log")
+    assert g.crash.text == "Minecraft crashed"
+    assert g.crash.line == 3
+    assert g.thrown.text == "java.lang.NoClassDefFoundError: net/x/Events"
+    assert g.cause.text == "java.lang.ClassNotFoundException: net.x.Events"
+    assert g.calls.len() == 1
+    assert g.calls[0].text.starts_with("com.example.Mod.start(Mod.java:5)")
+    assert g.faults.is_empty()
+    let m: Digest = digest_of("$head[0:0:2] [main/ERROR] (FabricLoader) A mod crashed on startup!\njava.lang.RuntimeException: Could not execute entrypoint stage 'client' due to errors, provided by 'examplemod' at 'com.x.Y'!\n", "latest.log")
+    assert m.crash.text == "A mod crashed while starting"
+    assert m.suspects == "examplemod"
+    let k: Digest = digest_of("$head[0:0:2] [main/ERROR]: Minecraft ist abgestuerzt!\n$WRAPPED: java.lang.IllegalStateException: a\n", "latest.log")
+    assert k.crash.line == 3
+    assert k.thrown.text == "java.lang.IllegalStateException: a"
+    // Somebody only says so in the chat.
+    assert digest_of("$head[0:0:2] [Render thread/INFO]: [CHAT] Minecraft has crashed!\n", "latest.log").crash.line == 0
+    // The report that follows says more.
+    let r: Digest = digest_of("$head[0:0:2] [Client thread/FATAL]: Unreported exception thrown!\njava.lang.X: a\n---- Minecraft Crash Report ----\n// Hi\n\nTime: x\nDescription: Render Frame\n\njava.lang.NullPointerException: b\n\tat a.b.c(D.java:1)\n\n[0:0:3] [Client thread/INFO]: #@!@# Game crashed! Crash report saved to: #@!@# x\n", "latest.log")
+    assert r.crash.text == "Render Frame"
+    assert r.thrown.text == "java.lang.NullPointerException: b"
+}

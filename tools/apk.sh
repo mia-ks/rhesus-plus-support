@@ -32,7 +32,7 @@ if [ $out = mock ]; then
 fi
 "$bt/aapt2" compile --dir android/res -o "$work/res.zip"
 "$bt/aapt2" link -I "$jar" --manifest android/AndroidManifest.xml -A android/assets \
-  --min-sdk-version 30 --target-sdk-version 35 --version-code "${VERSION_CODE:-$(($(date +%s) / 60))}" --version-name "${VERSION_NAME:-0.5.0}" \
+  --min-sdk-version 30 --target-sdk-version 35 --version-code "${VERSION_CODE:-$(($(date +%s) / 60))}" --version-name "${VERSION_NAME:-0.6.0}" \
   "${extra[@]}" -o "$work/base.apk" "$work/res.zip"
 # Stored, not compressed: Android maps the library straight out of the APK.
 (cd "$work" && jar u0f base.apk lib/arm64-v8a/libsupport.so)

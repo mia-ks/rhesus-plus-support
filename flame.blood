@@ -1,0 +1,213 @@
+/// A spark profile's page: what stands out, who does the work, and where in the calls the time goes.
+/// `spark.blood` made the JSON it shows.
+namespace support
+
+fn percent(p: f64) -> str { if p >= 9.95 { "${std.f64.round(p).to_i64()} %" } else { "${tenth(p)} %" } }
+fn mod_name(v: J, id: str) -> str { for i in 0..v.l("names").len() { let n: view J = v.sub("names"); if n.keys[i] == id { return n.kids[i].text.clone() } }; id.clone() }
+
+/// The profile in a few lines, to paste somewhere.
+fn spark_words(v: J, url: str) -> str {
+    let out: str = "$url\nMinecraft ${v.s("minecraft")}, ${v.s("loader")}"
+    let f: view Vec<J> = v.l("facts")
+    for i in 0..f.len() / 2 { out.push("\n${f[i * 2].text}: ${f[i * 2 + 1].text}") }
+    if !v.s("vm").is_empty() { out.push("\nCustom Java options: ${v.s("vm")}") }
+    for n in v.l("notes") { out.push("\n! ${n.s("t")}. ${n.s("s")}") }
+    if v.has("main") {
+        out.push("\n\n${v.s("main.name")}: ${percent(v.f("main.work"))} busy, ${percent(v.f("main.wait"))} idle")
+        out.push("\nBusy time by mod:")
+        for i in 0..std.num.min(12, v.l("main.mods").len()) { let m: view J = v.l("main.mods")[i]; out.push("\n- ${mod_name(v, m.o("n"))} ${percent(m.f("p"))}") }
+        out.push("\nBusiest methods:")
+        for i in 0..std.num.min(10, v.l("main.hot").len()) { let m: view J = v.l("main.hot")[i]; out.push("\n- ${m.s("n")} (${mod_name(v, m.o("s"))}) ${percent(m.f("p"))}") }
+    }
+    out
+}
+
+/// Names with a bar each, the longest first. All bars start at the same edge and share one scale.
+priv fn Ui.shares(mut u: Ui, id: str, names: Vec<str>, subs: Vec<str>, parts: Vec<f64>, few: u64) needs { Canvas } {
+    let l: Look = u.look
+    let open: bool = u.on(id)
+    let cut: bool = names.len() > few + 2
+    let n: u64 = if open || !cut { names.len() } else { few }
+    let most: f64 = 0.1
+    for p in parts { most = std.num.max(most, p) }
+    let lead: f32 = 33.0 + 17.0 * l.font - 10.0
+    let h: f32 = n.to_f32() * lead + 20.0 + (if cut { 38.0 } else { 0.0 })
+    let y: f32 = u.y
+    u.y += h
+    if !u.sees(y, h) { return }
+    Canvas.rect(u.x, y, u.wide, h, 22.0, l.card)
+    let vw: f32 = u.width("100 %", 13.0, SEMI)
+    for i in 0..n {
+        let at: f32 = y + 10.0 + i.to_f32() * lead
+        if !u.sees(at, lead) { continue }
+        let cy: f32 = at + 4.0 + 8.5 * l.font
+        let w: f32 = u.line(names[i], u.x + 16.0, cy, u.wide - 46.0 - vw, 13.5, MED, l.ink)
+        if !subs[i].is_empty() { let room: f32 = u.wide - 54.0 - vw - w; if room > 40.0 { let _ = u.line(subs[i], u.x + 24.0 + w, cy, room, 12.0, REG, l.dim) } }
+        u.mid(percent(parts[i]), u.x + u.wide - 16.0, cy, 13.0, SEMI, RIGHT, l.ink)
+        let full: f32 = u.wide - 32.0
+        Canvas.rect(u.x + 16.0, cy + 11.0 * l.font, full, 5.0, 2.5, faint(l.line, 0.7))
+        Canvas.rect(u.x + 16.0, cy + 11.0 * l.font, std.num.max(3.0, full * (parts[i] / most).to_f32()), 5.0, 2.5, l.main)
+    }
+    if cut {
+        let at: f32 = y + h - 44.0
+        let me: u64 = key_s("more", id)
+        if u.tap(me, u.x, at, u.wide, 44.0) { u.flip(id) }
+        u.mid(if open { "Show fewer" } else { "Show all ${names.len()}" }, u.x + 16.0, at + 20.0, 13.0, SEMI, LEFT, mix(l.main, l.ink, u.glow(me)))
+    }
+}
+
+/// How the thread's time splits, in one bar with words for both ends.
+priv fn Ui.split_card(mut u: Ui, v: J) needs { Canvas } {
+    let l: Look = u.look
+    let (work, wait) = (v.f("main.work"), v.f("main.wait"))
+    let client: bool = v.b("client")
+    let s: str = if client {
+        if wait >= 25.0 { "The CPU isn't the bottleneck here. When the render thread is idle, it's waiting for the GPU, V-Sync or the FPS limit." }
+        else if wait >= 8.0 { "The CPU limits the FPS most of the time. Lighter mods and settings help." }
+        else { "The CPU is the bottleneck. The render thread is never idle, so whatever tops the lists below costs FPS." }
+    } else if wait >= 40.0 { "The server keeps up, with time to spare between ticks." } else if wait >= 10.0 { "The server keeps up, but there isn't much time left between ticks." } else { "The server can't keep up. There's no time left between ticks." }
+    let b: u64 = u.lay(key(s), s, u.wide - 32.0, 13.5, REG, false)
+    let h: f32 = 68.0 + 17.0 * l.font + u.blocks[b].h
+    let y: f32 = u.y
+    u.y += h
+    if !u.sees(y, h) { return }
+    Canvas.rect(u.x, y, u.wide, h, 22.0, l.card)
+    let full: f32 = u.wide - 32.0
+    let a: f32 = std.num.clamp(full * (work / std.num.max(work + wait, 0.1)).to_f32(), 4.0, full - 4.0)
+    Canvas.corners(u.x + 16.0, y + 16.0, a - 1.0, 12.0, 6.0, 2.0, 2.0, 6.0, l.main)
+    Canvas.corners(u.x + 17.0 + a, y + 16.0, full - a - 1.0, 12.0, 2.0, 6.0, 6.0, 2.0, l.line)
+    let cy: f32 = y + 40.0 + 8.5 * l.font
+    Canvas.rect(u.x + 16.0, cy - 4.0, 8.0, 8.0, 4.0, l.main)
+    u.mid("Busy ${percent(work)}", u.x + 30.0, cy, 13.5, SEMI, LEFT, l.ink)
+    u.mid("Idle ${percent(wait)}", u.x + u.wide - 16.0, cy, 13.5, SEMI, RIGHT, l.ink)
+    Canvas.rect(u.x + u.wide - 30.0 - u.width("Idle ${percent(wait)}", 13.5, SEMI), cy - 4.0, 8.0, 8.0, 4.0, l.dim)
+    u.block(b, u.x + 16.0, y + 52.0 + 17.0 * l.font, LEFT, l.dim)
+}
+
+/// A call and, when it's open, those in it. Big ones are open from the start.
+priv fn Ui.calls(mut u: Ui, v: J, x: J, deep: u64) needs { Canvas } {
+    let l: Look = u.look
+    let p: f64 = x.f("p")
+    let kids: view Vec<J> = x.l("k")
+    let name: str = "sp.o:${x.s("i")}"
+    let big: bool = p >= 30.0
+    let open: bool = u.on(name) != big
+    let h: f32 = 20.0 + 16.0 * l.font
+    let y: f32 = u.y
+    u.y += h
+    if u.sees(y, h) {
+        let me: u64 = key(name)
+        if !kids.is_empty() && u.tap(me, u.x, y, u.wide, h) { u.flip(name) }
+        let inset: f32 = 9.0 * std.num.min(deep, 12).to_f32()
+        let left: f32 = u.x + 8.0 + inset
+        let room: f32 = u.wide - 16.0 - inset
+        let wait: bool = x.b("w")
+        // As wide as its part of the thread's time.
+        Canvas.rect(left, y + 1.5, room, h - 3.0, 9.0, l.card)
+        Canvas.rect(left, y + 1.5, std.num.max(6.0, room * (p / 100.0).to_f32()), h - 3.0, 9.0, faint(if wait { l.dim } else { l.main }, if wait { 0.16 } else { 0.24 }))
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(left, y + 1.5, room, h - 3.0, 9.0, faint(l.ink, 0.08 * g)) }
+        if !kids.is_empty() { Canvas.icon(if open { I_CHEVRON_DOWN } else { I_CHEVRON_RIGHT }, left + 5.0, y + h / 2.0 - 7.0, 14.0, l.dim) }
+        let pw: f32 = u.width(percent(p), 12.0, SEMI)
+        let who: str = x.o("s")
+        let sub: str = if wait { "waits" } else if who.is_empty() || who == GAME { "" } else { mod_name(v, who) }
+        let w: f32 = u.line(x.o("n"), left + 23.0, y + h / 2.0, room - 42.0 - pw, 12.5, MED, if wait { l.dim } else { l.ink })
+        let more: f32 = room - 50.0 - pw - w
+        if !sub.is_empty() && more > 34.0 { let _ = u.line(sub, left + 30.0 + w, y + h / 2.0, more, 11.5, REG, if wait { l.dim } else { l.main }) }
+        u.mid(percent(p), left + room - 10.0, y + h / 2.0, 12.0, SEMI, RIGHT, l.ink)
+    }
+    if open { for k in kids { u.calls(v, k, deep + 1) } }
+}
+
+pub fn page_spark(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let path: str = "$SPARK_RAW${p.id}"
+    let url: str = "https://spark.lucko.me/${p.id}"
+    u.need(path, 1.0e9)
+    let v: view J = d.doc(path)
+    let ready: bool = d.has(path)
+    let kind: str = v.o("kind")
+    let sub: str = if !ready { url[8..].clone() } else { "${if v.s("by").is_empty() { "" } else { "${v.s("by")} · " }}${if v.f("secs") > 0.0 { "${long(v.f("secs"))} · " } else { "" }}${ago(v.f("at"), u.now)}" }
+    u.bar(if kind == "health" { "Spark health report" } else { "Spark profile" }, sub, 92.0)
+    if ready && u.knob(key("sp.copy"), I_COPY, u.w - 76.0, u.top + 30.0, 20.0, 19.0, 0, l.ink) { u.acts.push(.Copy(spark_words(v, url))) }
+    if u.knob(key("sp.web"), I_EXTERNAL_LINK, u.w - 32.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.acts.push(.Do { what: "browse", id: url.clone() }) }
+    u.begin(p.key)
+    if !ready {
+        let gone: bool = if d.find(path) is .Some(i) { d.docs[i].status == 404 } else { false }
+        if gone { u.nothing(I_FLAME, "This profile is gone", "spark keeps them for a while only. Ask for a new one.", NOTE) }
+        else if d.bad(path).is_empty() { u.ghosts(6, 62.0) } else { u.failed(d, path) }
+        u.end()
+        return
+    }
+    if kind != "profile" && kind != "health" {
+        u.nothing(I_FLAME, if kind == "heap" { "A heap summary" } else { "Not a profile" }, "This can only be read in the browser.", INFO)
+        u.gap(16.0)
+        if u.button(key("sp.web2"), "Open in the browser", .Some(I_EXTERNAL_LINK), u.x, u.y, u.wide, 48.0, FILLED, false) { u.acts.push(.Do { what: "browse", id: url.clone() }) }
+        u.gap(48.0)
+        u.end()
+        return
+    }
+    let notes: view Vec<J> = v.l("notes")
+    for i in 0..notes.len() { let t: u8 = if notes[i].n("tone") == BAD.to_i64() { BAD } else { NOTE }; let _ = u.banner(key_n("sp.n", i + 1), notes[i].o("t"), notes[i].o("s"), if t == BAD { I_CIRCLE_ALERT } else { I_INFO }, t, "", false); u.gap(6.0) }
+    if notes.is_empty() { let _ = u.banner(key("sp.fine"), "", "Memory, processor and ticks look fine.", I_CIRCLE_CHECK, GOOD, "", false) }
+
+    if v.has("main") {
+        u.title(v.o("main.name"))
+        u.split_card(v)
+        let mods: view Vec<J> = v.l("main.mods")
+        if !mods.is_empty() {
+            u.title("Busy time by mod")
+            let (n, s, q) = (Vec.new<str>(), Vec.new<str>(), Vec.new<f64>())
+            for m in mods { n.push(mod_name(v, m.o("n"))); s.push(""); q.push(m.f("p")) }
+            u.shares("sp.mods", n, s, q, 8)
+            u.gap(6.0)
+            u.para("Share of the busy time. Java and library calls count towards the mod that made them.", 12.0, REG, LEFT, l.dim)
+        }
+        let hot: view Vec<J> = v.l("main.hot")
+        if !hot.is_empty() {
+            u.title("Busiest methods")
+            let (n, s, q) = (Vec.new<str>(), Vec.new<str>(), Vec.new<f64>())
+            for m in hot { n.push(m.o("n")); s.push(mod_name(v, m.o("s"))); q.push(m.f("p")) }
+            u.shares("sp.hot", n, s, q, 6)
+        }
+        if !v.l("main.tree").is_empty() { u.title("Calls, by part of all the time") }
+        for x in v.l("main.tree") { u.calls(v, x, 0) }
+    }
+
+    let f: view Vec<J> = v.l("facts")
+    let (names, values) = (Vec.new<str>(), Vec.new<str>())
+    names.push("Minecraft"); values.push("${v.s("minecraft")}, ${v.s("loader")}")
+    if v.has("comment") { names.push("Comment"); values.push(v.o("comment")) }
+    for i in 0..f.len() / 2 { names.push(f[i * 2].text.clone()); values.push(f[i * 2 + 1].text.clone()) }
+    u.title("Computer and game")
+    u.facts("sp.facts", names, values)
+
+    let win: view Vec<J> = v.l("windows")
+    if win.len() > 1 {
+        u.title("Minute by minute")
+        let (a, b) = (Vec.new<str>(), Vec.new<str>())
+        for w in win { let at: i64 = w.n("at"); a.push("${at / 60}:${two(at % 60)}"); b.push("${tenth(w.f("tps"))} ticks a second, ${ms(w.f("worst"))} at worst${if w.f("entities") > 0.0 { ", ${w.n("entities")} entities" } else { "" }}") }
+        u.facts("sp.win", a, b)
+    }
+    let busy: view Vec<J> = v.l("threads")
+    if busy.len() > 1 {
+        u.title("Busy threads")
+        let (n, s, q) = (Vec.new<str>(), Vec.new<str>(), Vec.new<f64>())
+        for m in busy { n.push(m.o("n")); s.push(""); q.push(m.f("p")) }
+        u.shares("sp.threads", n, s, q, 5)
+    }
+    u.gap(14.0)
+    let all: view Vec<J> = v.l("mods")
+    let (mo, vo) = (u.on("sp.all"), u.on("sp.vm"))
+    if !all.is_empty() {
+        if u.row(key("sp.all"), Row { title: count(all.len().to_i64(), "mod", "mods"), icon: .Some(I_PACKAGE), trail: if mo { "Hide" } else { "Show" }, arrow: false }, 0, if mo { 1 } else { 2 }) { u.flip("sp.all") }
+        if mo { u.gap(6.0); let (n, w) = (Vec.new<str>(), Vec.new<str>()); for m in all { n.push(m.o("n")); w.push(m.o("v")) }; u.facts("sp.list", n, w); u.gap(8.0) }
+    }
+    if !v.s("vm").is_empty() {
+        if u.row(key("sp.vm"), Row { title: "Custom Java options", icon: .Some(I_SETTINGS_2), trail: if vo { "Hide" } else { "Show" }, arrow: false }, if mo || all.is_empty() { 0 } else { 1 }, if mo || all.is_empty() { 1 } else { 2 }) { u.flip("sp.vm") }
+        if vo { u.gap(8.0); u.para(v.o("vm").replace(" -", "\n-"), 12.0, REG, LEFT, l.dim) }
+    }
+    u.end()
+}
+/// `3 m 34 s`
+fn long(secs: f64) -> str { let s: i64 = secs.to_i64(); if s < 60 { "$s s" } else if s < 3600 { "${s / 60} m ${s % 60} s" } else { span(secs, true) } }

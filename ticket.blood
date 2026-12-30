@@ -94,6 +94,8 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let path: str = ticket_path(id, "")
     u.need(path, 40.0)
     u.need("/projects", 600.0)
+    // Whose names the events show.
+    if d.views() { u.need("/staff", 600.0) }
     let full: bool = d.has(path)
     let t: view J = d.ticket(id)
     // The bar: number, state and owner, and the subject below.
@@ -112,6 +114,7 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if u.knob(key("t.more"), I_ELLIPSIS_VERTICAL, u.w - 32.0, y + 30.0, 20.0, 21.0, 0, l.ink) { u.sheet("actions", id) }
     }
     u.from = y + 60.0
+    if full { u.pin_strip(d, t, id) }
     let low: f32 = u.till
     let picking: bool = u.on("split:$id")
     let tall: f32 = if !full { 0.0 } else if picking { 76.0 } else { u.say_height(d, t, id) }
@@ -259,17 +262,25 @@ priv fn Ui.event_line(mut u: Ui, e: Line) needs { Canvas } {
 /// One of a ticket's files by its number.
 pub fn file_of(t: J, id: str) -> view J { for f in t.l("attachments") { if f.s("id") == id { return f } }; t }
 pub fn is_image(f: J) -> bool {
+    if is_video(f) { return false }
     let n: str = f.s("file_name").lower()
     f.s("kind") == "screenshot" || f.s("content_type").starts_with("image/") || n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp") || n.ends_with(".gif")
 }
 pub fn is_text(f: J) -> bool {
-    if is_image(f) { return false }
+    if is_image(f) || is_video(f) { return false }
     if f.s("kind") == "log" || f.s("kind") == "crash_report" || f.s("content_type").starts_with("text/") || f.s("content_type") == "application/json" { return true }
     let n: str = f.s("file_name").lower()
     for e in [".log", ".txt", ".json", ".json5", ".toml", ".yml", ".yaml", ".cfg", ".conf", ".properties", ".ini", ".csv", ".md", ".xml"] { if n.ends_with(e) { return true } }
     false
 }
-pub fn file_path(id: str) -> str { "/attachments/$id/content" }
+/// A log on mclo.gs instead of the backend: this and its code stand in for the number of a file.
+pub const MCLO: str = "mclo:"
+const MCLO_RAW: str = "https://api.mclo.gs/1/raw/"
+pub fn file_path(id: str) -> str { if id.starts_with("https://") { id.clone() } else if id.starts_with(MCLO) { "$MCLO_RAW${id[MCLO.len()..]}" } else { "/attachments/$id/content" } }
+/// Whether what's behind an address is kept as text.
+pub fn is_file_path(path: str) -> bool { path.ends_with("/content") || path.starts_with(MCLO_RAW) }
+
+pub fn Data.photo_why(d: Data, url: str) -> str { for p in d.photos { if p.url == url && p.bad { return p.why.clone() } }; "" }
 
 /// A picture by address: the phone's number for it, its size, and whether it can't be had.
 pub fn Ui.photo(mut u: Ui, d: Data, url: str) -> (u64, f32, f32, bool) {
@@ -307,7 +318,6 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
         if !e.held.is_empty() { foot.push("Held, not sent: ${e.held}") }
         else if m.s("delivery") == "held" { foot.push("Held for link approval") }
         if m.s("delivery") == "dropped" { foot.push("Dropped, never sent") }
-        if gone { foot.push(if contact { "Deleted by the player" } else { "Deleted" }) }
         if m.b("to_agent") { foot.push("Staff only") } else if note { foot.push("Only staff see this") }
     }
     if m.has("edited_at") && !gone { foot.push("Edited") }
@@ -319,7 +329,17 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
     if m.b("awaiting_choice") { foot.push("Waiting for the player to pick Same problem or Something new") }
     let files: view Vec<J> = m.l("attachment_ids")
     let text: str = m.o("content")
-    if text.trim().is_empty() && files.is_empty() { text = "Empty message, no file on the ticket" }
+    if gone && !draft && text.trim().is_empty() && !files.is_empty() { text = count(files.len().to_i64(), "file", "files") }
+    // Bare links to Discord's own pictures and videos show what they lead to. A message of only those has no bubble.
+    let media: Vec<str> = if gone || draft { [] } else { media_of(text) }
+    if !media.is_empty() {
+        let rest: str = text.clone()
+        for m in media { rest = rest.replace(m, "") }
+        if rest.trim().is_empty() && foot.is_empty() { text = "" }
+        // The same file, kept by the backend, doesn't run out like Discord's link does.
+        for f in files { let have: str = file_of(t, f.text).o("file_name"); media.retain() { (m: str) -> bool => media_name(m) != have } }
+    }
+    if text.trim().is_empty() && files.is_empty() && media.is_empty() { text = "Empty message, no file on the ticket" }
     let small_print: str = ""
     for f in foot { if !small_print.is_empty() { small_print.push(" · ") }; small_print.push(f) }
 
@@ -328,6 +348,12 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
     let most: f32 = if note { room } else { room * 0.87 }
     let time: str = hours(local(e.at))
     let y: f32 = u.y
+    // Swiped to either side, it's quoted in the box.
+    let x0: f32 = u.x
+    let sw: u64 = key_n("swipe:$id", n.to_u64())
+    let quotable: bool = !picking && !plain && !draft && (t.b("can_manage") || t.b("can_note"))
+    let slide: f32 = if quotable { u.slide(sw) } else { 0.0 }
+    u.x += slide
     if !text.trim().is_empty() {
         let b: u64 = u.lay(e.k, text, most - 30.0, 15.0, REG, true)
         let f: u64 = if small_print.is_empty() { 0 } else { u.lay(key(small_print), small_print, most - 30.0, 11.5, MED, false) }
@@ -339,7 +365,10 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
         let act: bool = draft && state == "pending" && !gone && t.b("can_manage") && t.s("ownership") == "agent" && !plain
         let g: u64 = if words.is_empty() { 0 } else { u.lay(key(words), words, most - 30.0, 12.5, SEMI, false) }
         let gh: f32 = if words.is_empty() { 0.0 } else { u.blocks[g].h + 7.0 }
-        let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + fh + 11.0 + (if act { 50.0 } else { 0.0 })
+        let cut: str = if !gone || draft { "" } else if contact { "Deleted by the player" } else { "Deleted" }
+        let ch: f32 = if cut.is_empty() { 0.0 } else { 6.0 + 16.0 * k }
+        if !cut.is_empty() { w = std.num.min(most, std.num.max(w, u.width(cut, 12.0, SEMI) + 49.0)) }
+        let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + ch + fh + 11.0 + (if act { 50.0 } else { 0.0 })
         u.y += h + 9.0
         if u.sees(y, h) {
             let x: f32 = if note { u.x + shift } else if ours { u.x + u.wide - w } else { u.x + shift }
@@ -359,10 +388,14 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
             if mark is .Some(c) { Canvas.icon(c, tx, hy - 8.0, 16.0, ink); tx += 21.0 }
             let _ = u.line(title, tx, hy, w - 30.0 - u.width(time, 12.0, REG) - 10.0, 13.5, BOLD, ink)
             u.mid(time, x + w - 15.0, hy, 12.0, REG, RIGHT, l.dim)
-            u.block(b, x + 15.0, y + 12.0 + 21.0 * k, LEFT, if gone || m.s("delivery") == "dropped" || !e.held.is_empty() { l.dim } else if auto { faint(l.ink, 0.78) } else { l.ink })
+            if gone { u.crossed(b, x + 15.0, y + 12.0 + 21.0 * k, l.dim) } else { u.block(b, x + 15.0, y + 12.0 + 21.0 * k, LEFT, if m.s("delivery") == "dropped" || !e.held.is_empty() { l.dim } else if auto { faint(l.ink, 0.78) } else { l.ink }) }
             let fy: f32 = y + 12.0 + 21.0 * k + u.blocks[b].h
             if !words.is_empty() { u.block(g, x + 15.0, fy + 7.0, LEFT, l.on_frost) }
-            if !small_print.is_empty() { u.block(f, x + 15.0, fy + gh + 5.0, LEFT, if note || draft { ink } else { l.dim }) }
+            if !cut.is_empty() {
+                Canvas.icon(I_TRASH_2, x + 15.0, fy + 6.0 + 8.0 * k - 6.5, 13.0, l.on_bad)
+                u.mid(cut, x + 33.0, fy + 6.0 + 8.0 * k, 12.0, SEMI, LEFT, l.on_bad)
+            }
+            if !small_print.is_empty() { u.block(f, x + 15.0, fy + gh + ch + 5.0, LEFT, if note || draft { ink } else { l.dim }) }
             if act {
                 let bw: f32 = (w - 46.0) / 3.0
                 let by: f32 = y + h - 49.0
@@ -373,7 +406,13 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
             }
         }
     }
-    for f in files { u.file_card(d, t, f.text, ours && !note, shift) }
+    for f in files { u.file_card(d, t, f.text, ours && !note, shift, !gone) }
+    for m in media { u.media_card(d, t, m, ours && !note, shift) }
+    u.x = x0
+    if quotable {
+        if u.swiped(sw, 0.0, y, u.w, u.y - y) { u.acts.push(.Do { what: "quote", id: "$id/$n" }) }
+        if slide != 0.0 { u.reply_mark(slide, y, u.y - 9.0) }
+    }
     if picking && !note && !draft {
         let on: bool = u.on("pick:$id:$n")
         let cy: f32 = y + std.num.min(26.0, (u.y - y) / 2.0)
@@ -381,6 +420,19 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
         Canvas.rect(u.x, cy - 11.0, 22.0, 22.0, 11.0, if on { l.main } else { l.high })
         if on { Canvas.icon(I_CHECK, u.x + 4.0, cy - 7.0, 14.0, l.on_main) }
     }
+}
+
+/// The arrow a swiped message leaves room for, in the middle of what can be seen of it.
+priv fn Ui.reply_mark(mut u: Ui, slide: f32, top: f32, end: f32) needs { Canvas } {
+    let l: Look = u.look
+    let out: f32 = std.f32.abs(slide)
+    let k: f32 = std.num.min(1.0, out / SWIPE_FAR)
+    let r: f32 = 17.0 * k
+    let cx: f32 = if slide < 0.0 { u.x + u.wide - out / 2.0 } else { u.x + out / 2.0 }
+    let cy: f32 = (std.num.max(top, u.cut.y) + std.num.min(end, u.cut.y + u.cut.h)) / 2.0
+    let on: bool = u.f.far
+    Canvas.rect(cx - r, cy - r, r * 2.0, r * 2.0, r, if on { l.main } else { l.high })
+    Canvas.icon(I_REPLY, cx - 9.0 * k, cy - 9.0 * k, 18.0 * k, if on { l.on_main } else { l.dim })
 }
 
 priv fn Ui.quiet_line(mut u: Ui, s: str, e: Line) needs { Canvas } { let x: Line = line_of(DID, e.at, 0, 0); x.text = plain_text(s); x.k = key(x.text); u.event_line(x) }
@@ -414,31 +466,29 @@ priv fn draft_words(d: Data, m: J) -> str {
     s
 }
 
-/// A file someone sent: a picture as itself, anything else as a card.
-priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32) needs { Canvas } {
+/// A file someone sent: a picture or a video as itself if `whole`, anything else as a card.
+priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32, whole: bool) needs { Canvas } {
     let l: Look = u.look
     let f: view J = file_of(t, id)
     if f.s("file_name").is_empty() { return }
+    let lost: str = ""
     let gone: bool = f.has("gone_at")
     let y: f32 = u.y
     let name: str = f.o("file_name")
-    if is_image(f) && !gone && f.s("ready") != "false" {
-        let url: str = file_path(id)
+    let film: bool = is_video(f)
+    if whole && (is_image(f) || film && f.n("size_bytes") <= FILM_SMALL) && !gone && f.s("ready") != "false" {
+        let url: str = if film { "$FILM${file_path(id)}" } else { file_path(id) }
         let (pic, pw, ph, bad) = if u.sees(y - 900.0, 2100.0) { u.photo(d, url) } else { let r: (u64, f32, f32, bool) = (0, 0.0, 0.0, false); for p in d.photos { if p.url == url { r = (p.ref, p.w, p.h, p.bad) } }; r }
+        lost = d.photo_why(url)
         if !bad {
-            let w: f32 = std.num.min((u.wide - shift) * 0.72, 300.0)
-            let h: f32 = 130.0
-            if pw > 0.0 && ph > 0.0 {
-                h = w * ph / pw
-                if h > 260.0 { h = 260.0; w = std.num.max(90.0, h * pw / ph) }
-                h = std.num.max(44.0, h)
-            }
+            let (w, h) = tile_size(u.wide - shift, pw, ph)
             u.y += h + 9.0
             if u.sees(y, h) {
                 let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
                 let me: u64 = key_s("pic", id)
                 if u.tap(me, x, y, w, h) { u.sheet("picture", "${t.s("id")}/$id") }
                 if pic != 0 { Canvas.image(pic, x, y, w, h, 16.0) } else { Canvas.rect(x, y, w, h, 16.0, l.card); u.spin(x + w / 2.0, y + h / 2.0, 9.0, 2.4, l.dim) }
+                if film { u.film_mark(d, f.n("size_bytes"), url, x, y, w, h, pic != 0) }
                 let g: f32 = u.glow(me)
                 if g > 0.01 { Canvas.rect(x, y, w, h, 16.0, faint(l.ink, 0.12 * g)) }
             }
@@ -451,16 +501,65 @@ priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32) 
     if !u.sees(y, h) { return }
     let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
     let me: u64 = key_s("file", id)
-    if u.tap(me, x, y, w, h) && !gone { if is_text(f) { u.go("file", "${t.s("id")}/$id") } else if is_image(f) { u.sheet("picture", "${t.s("id")}/$id") } else { u.acts.push(.File { ready: false, parts: [file_path(id), name.clone(), f.o("content_type")] }) } }
+    if u.tap(me, x, y, w, h) && !gone { if is_text(f) { u.go("log", "${t.s("id")}/$id") } else if is_image(f) || film { u.sheet("picture", "${t.s("id")}/$id") } else { u.acts.push(.File { ready: false, parts: [file_path(id), name.clone(), f.o("content_type")] }) } }
     Canvas.rect(x, y, w, h, 18.0, l.card)
     let g: f32 = u.glow(me)
     if g > 0.01 { Canvas.rect(x, y, w, h, 18.0, faint(l.ink, 0.08 * g)) }
     let crash: bool = f.s("kind") == "crash_report"
-    u.disc(if is_image(f) { I_IMAGE } else if crash { I_BUG } else { I_FILE_TEXT }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(if crash { BAD } else { INFO }), l.fore(if crash { BAD } else { INFO }))
+    u.disc(if film { I_PLAY } else if is_image(f) { I_IMAGE } else if crash { I_BUG } else { I_FILE_TEXT }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(if crash { BAD } else { INFO }), l.fore(if crash { BAD } else { INFO }))
     let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
-    let sub: str = if gone { if f.s("storage") == "discord_ref" { "No longer on Discord" } else { "Didn't come through" } } else if f.s("ready") == "false" { "Still being copied from Discord" } else { "${match f.o("kind") { "log" => "Log", "crash_report" => "Crash report", "screenshot" => "Picture", _ => "File" }} · ${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · redacted" } else { "" }}" }
+    let sub: str = if gone { if f.s("storage") == "discord_ref" { "No longer on Discord" } else { "Didn't come through" } } else if f.s("ready") == "false" { "Still being copied from Discord" } else if !lost.is_empty() { lost } else { "${if film { "Video" } else { match f.o("kind") { "log" => "Log", "crash_report" => "Crash report", "screenshot" => "Picture", _ => "File" } }} · ${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · redacted" } else { "" }}" }
     let _ = u.line(sub, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
-    if !gone { Canvas.icon(if is_text(f) || is_image(f) { I_CHEVRON_RIGHT } else { I_DOWNLOAD }, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim) }
+    if !gone { Canvas.icon(if is_text(f) || is_image(f) || film { I_CHEVRON_RIGHT } else { I_DOWNLOAD }, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim) }
+}
+
+/// How big a picture is in the conversation. Until its size is known there's room for one that lies flat.
+priv fn tile_size(wide: f32, pw: f32, ph: f32) -> (f32, f32) {
+    let w: f32 = std.num.min(wide * 0.72, 300.0)
+    if pw <= 0.0 || ph <= 0.0 { return (w, 130.0) }
+    let h: f32 = w * ph / pw
+    if h > 260.0 { h = 260.0; w = std.num.max(90.0, h * pw / ph) }
+    (w, std.num.max(44.0, h))
+}
+/// What a bare link to one of Discord's files leads to.
+priv fn Ui.media_card(mut u: Ui, d: Data, t: J, at: str, ours: bool, shift: f32) needs { Canvas } {
+    let l: Look = u.look
+    let name: str = media_name(at)
+    let film: bool = is_film_name(name)
+    let url: str = if film { "$FILM$at" } else { at.clone() }
+    let y: f32 = u.y
+    let (pic, pw, ph, bad) = if u.sees(y - 900.0, 2100.0) { u.photo(d, url) } else { let r: (u64, f32, f32, bool) = (0, 0.0, 0.0, false); for p in d.photos { if p.url == url { r = (p.ref, p.w, p.h, p.bad) } }; r }
+    let (w, h): (f32, f32) = if bad { (std.num.min(u.wide - shift, 300.0), 58.0) } else { tile_size(u.wide - shift, pw, ph) }
+    u.y += h + 9.0
+    if !u.sees(y, h) { return }
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+    let me: u64 = key_s("media", at)
+    if u.tap(me, x, y, w, h) { if bad { u.acts.push(.Open(at.clone())) } else { u.sheet("picture", "${t.s("id")}/$at") } }
+    if bad {
+        Canvas.rect(x, y, w, h, 18.0, l.card)
+        u.disc(if film { I_PLAY } else { I_IMAGE }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(INFO), l.fore(INFO))
+        let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
+        let why: str = d.photo_why(url)
+        let _ = u.line(if why.starts_with("Not there") || why.starts_with("You may") { "Discord's link ran out" } else { why }, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
+        Canvas.icon(I_EXTERNAL_LINK, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim)
+        return
+    }
+    if pic != 0 { Canvas.image(pic, x, y, w, h, 16.0) } else { Canvas.rect(x, y, w, h, 16.0, l.card); u.spin(x + w / 2.0, y + h / 2.0, 9.0, 2.4, l.dim) }
+    if film { u.film_mark(d, 0, url, x, y, w, h, pic != 0) }
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, y, w, h, 16.0, faint(l.ink, 0.12 * g)) }
+}
+/// What tells a video from a picture: the button in its middle, and how long and how big it is.
+priv fn Ui.film_mark(mut u: Ui, d: Data, size: i64, url: str, x: f32, y: f32, w: f32, h: f32, there: bool) needs { Canvas } {
+    let long: f64 = 0.0
+    for p in d.photos { if p.url == url { long = p.long } }
+    if there {
+        Canvas.rect(x + w / 2.0 - 24.0, y + h / 2.0 - 24.0, 48.0, 48.0, 24.0, 0x00000099)
+        Canvas.icon(I_PLAY, x + w / 2.0 - 10.0, y + h / 2.0 - 11.0, 22.0, 0xFFFFFFFF)
+    }
+    let s: str = "${if long > 0.0 { clock_of(long) } else { "Video" }}${if size > 0 { " · ${size_text(size)}" } else { "" }}"
+    let tw: f32 = u.width(s, 11.5, SEMI) + 16.0
+    if tw < w - 12.0 { Canvas.rect(x + 8.0, y + h - 30.0, tw, 22.0, 11.0, 0x00000099); u.mid(s, x + 16.0, y + h - 19.0, 11.5, SEMI, LEFT, 0xFFFFFFFF) }
 }
 
 /// A link of Frost's that somebody has to allow.
@@ -532,12 +631,25 @@ priv fn Ui.frost_turn(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
     u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
 }
 
+/// Suggestions put away on this phone, a line for each ticket and rule. The backend can't do that.
+pub const HIDE_TIPS: str = "hide.tips"
+priv const TIPS_MOST: u64 = 300
+fn Ui.tip_hidden(u: Ui, me: str) -> bool { for x in u.get(HIDE_TIPS).to_owned().split("\n") { if x == me { return true } }; false }
+fn Ui.hide_tip(mut u: Ui, me: str) {
+    let was: Vec<str> = u.get(HIDE_TIPS).to_owned().split("\n")
+    let out: str = me.clone()
+    // The newest first, so that the oldest are forgotten.
+    for i in 0..std.num.min(was.len(), TIPS_MOST - 1) { if !was[i].is_empty() && was[i] != me { out.push("\n"); out.push(was[i]) } }
+    u.set(HIDE_TIPS, out)
+}
 /// Replies a rule suggests for this ticket.
 priv fn Ui.suggested(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
     let l: Look = u.look
     let path: str = ticket_path(id, "/suggestions")
     u.need(path, 300.0)
     for s in d.doc(path).items() {
+        let me: str = "$id/${s.s("rule_id")}"
+        if u.tip_hidden(me) { continue }
         let text: str = s.o("content")
         let b: u64 = u.lay(key(text), text, u.wide - 30.0, 13.5, REG, true)
         let tall: f32 = std.num.min(u.blocks[b].h, 96.0 * l.font)
@@ -548,12 +660,12 @@ priv fn Ui.suggested(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
         Canvas.rect(u.x, y, u.wide, h, 20.0, l.card)
         Canvas.frame(u.x, y, u.wide, h, 20.0, 1.0, l.edge)
         Canvas.icon(I_SPARKLES, u.x + 15.0, y + 12.0, 16.0, l.main)
-        let _ = u.line("Suggested: ${s.s("macro_name")}${if s.b("resolves") { " · resolves" } else { "" }}", u.x + 37.0, y + 20.0, u.wide - 50.0, 13.5, BOLD, l.main)
+        let _ = u.line("Suggested: ${s.s("macro_name")}${if s.b("resolves") { " · resolves" } else { "" }}", u.x + 37.0, y + 20.0, u.wide - 82.0, 13.5, BOLD, l.main)
+        if u.knob(key_s("sg.x", me), I_X, u.x + u.wide - 22.0, y + 20.0, 16.0, 17.0, 0, l.dim) { u.hide_tip(me); u.acts.push(.Keep) }
         u.push_cut(u.x, y + 34.0 * l.font, u.wide, tall + 3.0)
         u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
         u.pop_cut()
         let w: f32 = (u.wide - 38.0) / 2.0
-        let me: str = "$id/${s.s("rule_id")}"
         if u.button(key_s("sg.s", me), "Send", .Some(I_SEND), u.x + 15.0, y + h - 53.0, w, 40.0, FILLED, false) { u.acts.push(.Do { what: "send suggestion", id: me.clone() }) }
         if u.button(key_s("sg.e", me), "Edit first", .Some(I_PENCIL), u.x + 23.0 + w, y + h - 53.0, w, 40.0, GREY, false) { u.acts.push(.Do { what: "use suggestion", id: me.clone() }) }
     }
@@ -570,4 +682,15 @@ priv fn Ui.split_panel(mut u: Ui, t: J, id: str, low: f32) needs { Canvas } {
     let _ = u.line(if n == 0 { "Pick messages" } else { "${count(n, "message", "messages")} picked" }, 20.0, y + 37.0, u.w - 240.0, 14.5, SEMI, l.ink)
     if u.button(key("sp.x"), "Cancel", .None, u.w - 206.0, y + 15.0, 88.0, 44.0, GREY, false) { u.forget("pick:$id"); u.set("split:$id", "") }
     if u.button(key("sp.ok"), "Move", .None, u.w - 110.0, y + 15.0, 96.0, 44.0, if n == 0 { OFF } else { FILLED }, false) { u.sheet("split", id) }
+}
+test "suggestions put away" {
+    let u: Ui = Ui.new()
+    assert !u.tip_hidden("a/1")
+    u.hide_tip("a/1")
+    u.hide_tip("a/2")
+    u.hide_tip("a/1")
+    assert u.tip_hidden("a/1") && u.tip_hidden("a/2") && !u.tip_hidden("a/")
+    assert u.get(HIDE_TIPS) == "a/1\na/2"
+    for i in 0..400u64 { u.hide_tip("b/$i") }
+    assert !u.tip_hidden("a/1") && u.tip_hidden("b/399") && u.tip_hidden("b/101")
 }

@@ -32,10 +32,10 @@ pub fn queue_path(q: str) -> str { wish(q, false).path("") }
 
 // ── the order ───────────────────────────────────────────────────────────────────────────────
 
-const SORTS: [str; 5] = ["", "quiet", "recent", "old", "new"]
+const SORTS: [str; 4] = ["", "recent", "old", "new"]
 priv fn sort_label(s: str, q: str) -> str {
     match s {
-        "quiet" => "Longest since last message", "recent" => "Latest message first", "old" => "Oldest ticket first", "new" => "Newest ticket first",
+        "recent" => "Latest message first", "old" => "Oldest ticket first", "new" => "Newest ticket first",
         _ => match q { "up_for_grabs" => "Longest wait first", "mine" => "Next to release first", "escalated" => "Longest escalated first", _ => "Newest ticket first" },
     }
 }
@@ -45,7 +45,7 @@ priv fn comes_sorted(s: str, q: str) -> bool { match q { "up_for_grabs" | "escal
 priv fn place_of(t: J, s: str, q: str, now: f64) -> f64 {
     let number: f64 = t.n("number").to_f64()
     match s {
-        "quiet" => active_at(t), "recent" => 0.0 - active_at(t), "old" => number, "new" => 0.0 - number,
+        "recent" => 0.0 - active_at(t), "old" => number, "new" => 0.0 - number,
         _ => match q {
             "up_for_grabs" => waits_since(t), "escalated" => iso(t.o("escalated_at")),
             "mine" => { let r: f64 = release_at(t, now); if r > 0.0 { r } else { 9.0e12 - active_at(t) } },
@@ -128,9 +128,17 @@ priv fn Ui.ticket_list(mut u: Ui, d: Data, firsts: Vec<str>, q: str, s: str, fre
     let far: str = "far:${firsts[0]}"
     let reach: u64 = 6 + number(u.get(far)).to_u64()
     let f: Found = u.gather(d, firsts, q, s, whole, free)
+    // Those for developers are out of the way, except where somebody looks for exactly them.
+    let shut_out: u64 = 0
+    if u.on(HIDE_DEV) && u.get("find.sent").trim().is_empty() && (q == "up_for_grabs" || q == "live" || q == "open" || q == "pending" || q == "on_hold" || q == "all") {
+        let kept: Vec<Spotted> = []
+        for r in f.rows { if u.hides(d, d.docs[r.doc].v.items()[r.i]) { shut_out += 1 } else { kept.push(r) } }
+        f.rows = move kept
+    }
     let n: u64 = f.rows.len()
     let stop: bool = free && f.pages >= reach && !f.more.is_empty()
     for i in 0..n { u.ticket_row(d, d.docs[f.rows[i].doc].v.items()[f.rows[i].i], i, n, q, s) }
+    if shut_out > 0 { if n > 0 { u.gap(8.0) }; if u.row(key("t.dev"), Row { title: "${count(shut_out.to_i64(), "ticket needs", "tickets need")} a developer", icon: .Some(I_EYE_OFF), tone: PLAIN, trail: "Show", arrow: false }, 0, 1) { u.set(HIDE_DEV, ""); u.acts.push(.Keep) } }
     if !f.bad.is_empty() { u.gap(8.0); u.failed(d, f.bad); return -1 }
     if stop {
         u.gap(10.0)
@@ -223,8 +231,13 @@ pub fn page_tickets(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let shown: str = if w.own == "up_for_grabs" || w.own == "escalated" || w.own == "mine" { w.own.clone() } else if from == "mine" || from == "up_for_grabs" || from == "escalated" { "all" } else { from.clone() }
     let sort: str = u.get("sort").to_owned()
     let cats: str = u.get("find.category").to_owned()
-    let cw: f32 = u.opener("category", I_TAG, category_word(cats), !cats.is_empty(), u.x, u.wide * 0.42, "category")
-    let _ = u.opener("sort", I_ARROW_DOWN_UP, sort_label(sort, shown), !sort.is_empty(), u.x + cw + 6.0, u.wide - cw - 6.0, "sort")
+    let side: u64 = key("t.openers")
+    let x0: f32 = u.roll(side, SIDE, u.x - 14.0, u.y - 4.0, u.wide + 28.0, 44.0) + 14.0
+    let ox: f32 = x0
+    ox += u.opener("category", I_TAG, category_word(cats), !cats.is_empty(), ox, u.wide * 0.6, "category") + 6.0
+    if !d.dev_only() { ox += u.dev_switch(ox) + 6.0 }
+    ox += u.opener("sort", I_ARROW_DOWN_UP, sort_label(sort, shown), !sort.is_empty(), ox, u.wide, "sort")
+    u.unroll(side, ox - x0 + 28.0)
     u.gap(46.0)
 
     let only: bool = w.status == DONE_STATES
@@ -233,7 +246,7 @@ pub fn page_tickets(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if n == 0 {
         if !words.is_empty() { u.para("No open ticket matches “$words”.", 14.0, REG, LEFT, l.dim); u.gap(4.0) }
         else if some_filter { u.nothing(I_SEARCH, "Nothing found", "No ticket here matches the filters.", INFO) }
-        else if q == "up_for_grabs" { u.nothing(I_CIRCLE_CHECK, "Nobody is waiting", "Every open ticket has an owner.", GOOD) }
+        else if q == "up_for_grabs" { u.nothing(I_CIRCLE_CHECK, "Nobody is waiting", if u.on(HIDE_DEV) { "Every other open ticket has an owner or needs a developer." } else { "Every open ticket has an owner." }, GOOD) }
         else { u.nothing(I_INBOX, "No tickets here", queue_empty(q), INFO) }
     }
     if n < 0 || q == "open" && words.is_empty() || q == "pending" && words.is_empty() || q == "on_hold" && words.is_empty() || only { u.end(); return }
@@ -265,7 +278,7 @@ pub fn sheet_sort(mut u: Ui) needs { Canvas } {
     for i in 0..SORTS.len() {
         let s: str = SORTS[i].clone()
         let title: str = if s.is_empty() { "Standard" } else { sort_label(s, "") }
-        let sub: str = match s { "" => "Each list in its own order, like the longest wait first for Unassigned", "quiet" => "The ones nobody has written in for a while come first", _ => "" }
+        let sub: str = match s { "" => "Each list in its own order, like the longest wait first for Unassigned", _ => "" }
         if u.row(key_s("sort", s), Row { title, sub, icon: .Some(I_CIRCLE), arrow: false, lit: s == now, ring: true }, i, SORTS.len()) { u.set("sort", s); u.list_top(); u.acts.push(.Keep); u.acts.push(.Shut) }
     }
     u.gap(10.0)
@@ -331,9 +344,8 @@ test "ticket lists" {
     assert toggled(toggled("", "bug"), "crash") == "[\"crash\",\"bug\"]"
     assert toggled(toggled("", "bug"), "bug") == ""
     let t: J = parsed("{\"number\":7,\"last_activity_at\":\"2026-12-30T14:46:12Z\"}")
-    assert place_of(t, "quiet", "open", 0.0) == 1798641972.0
     assert place_of(t, "recent", "open", 0.0) == -1798641972.0
     assert place_of(t, "", "open", 0.0) == -7.0
-    assert !comes_sorted("quiet", "up_for_grabs")
+    assert !comes_sorted("recent", "up_for_grabs")
     assert !comes_sorted("new", "up_for_grabs")
 }

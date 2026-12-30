@@ -1,0 +1,202 @@
+/// The strip at the top of a ticket: its logs and profiles to open right away, and the notes about it.
+namespace support
+
+pub const SPARK_WEB: str = "spark.lucko.me/"
+
+/// One thing to open. `page` is where it goes, `id` which one there.
+pub struct Pin { page: str, id: str, label: str, icon: u32, tone: u8, at: f64, size: i64 }
+pub struct Pins { path: str, rev: u64, all: Vec<Pin> }
+pub fn no_pins() -> Pins { Pins { path: "", rev: 0, all: [] } }
+
+/// The codes of the links in a text that start with this, like `spark.lucko.me/`.
+fn codes_in(s: str, start: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let rest: str = s[i..].clone()
+        let k: u64 = try { rest.find(start)? } catch { _ => break }
+        i += k + start.len()
+        let e: u64 = i
+        while e < s.len() && (s.byte(e) >= 48 && s.byte(e) <= 57 || s.byte(e) >= 65 && s.byte(e) <= 90 || s.byte(e) >= 97 && s.byte(e) <= 122) { e += 1 }
+        let c: str = s[i..e].clone()
+        if c.len() >= 5 && c.len() <= 16 { out.push(c) }
+        i = e
+    }
+    out
+}
+
+/// What kind of log a file is, by its name and what was asked for.
+fn log_label(f: J, asked: str) -> (str, u32, u8) {
+    let n: str = f.s("file_name").lower()
+    if n.contains("hs_err") || asked == "hs_err" { return ("Java crash", I_BUG, BAD) }
+    if f.s("kind") == "crash_report" || n.starts_with("crash-") || asked == "crash_report" { return ("Crash report", I_BUG, BAD) }
+    // The launcher names its logs after the moment it started: `2026-07-06T13-36-54.678698642+03-00.log`.
+    if asked == "launcher_log" || n.contains("launcher") || n.len() > 20 && n.byte(4) == 45 && n.byte(10) == 116 { return ("Launcher log", I_ROCKET, INFO) }
+    if n.starts_with("latest") || asked == "latest_log" || n.starts_with("mclogs-") { return ("Game log", I_FILE_TEXT, INFO) }
+    (f.o("file_name"), I_FILE_TEXT, INFO)
+}
+
+pub fn pins_of(t: J) -> Vec<Pin> {
+    let out: Vec<Pin> = []
+    let id: str = t.o("id")
+    let files: view Vec<J> = t.l("attachments")
+    for f in files {
+        if !is_text(f) || f.has("gone_at") || f.s("ready") == "false" { continue }
+        let asked: str = ""
+        for q in t.l("requests") { if q.has("attachment_id") && q.s("attachment_id") == f.s("id") { asked = q.o("kind") } }
+        let (label, icon, tone) = log_label(f, asked)
+        out.push(Pin { page: "log", id: "$id/${f.s("id")}", label, icon, tone, at: iso(f.o("created_at")), size: f.n("size_bytes") })
+    }
+    let seen: Vec<str> = []
+    for m in t.l("messages") {
+        if m.has("deleted_at") { continue }
+        let c: view str = m.s("content")
+        if c.contains(SPARK_WEB) { for k in codes_in(c.to_owned(), SPARK_WEB) { if !in_texts(seen, k) && k.lower() != k { seen.push(k.clone()); out.push(Pin { page: "spark", id: k.clone(), label: "Spark profile", icon: I_FLAME, tone: NOTE, at: iso(m.o("created_at")), size: 0 }) } } }
+        if c.contains("mclo.gs/") {
+            for k in codes_in(c.to_owned(), "mclo.gs/") {
+                // The backend keeps a copy of most of them.
+                let kept: bool = in_texts(seen, k)
+                for f in files { if f.s("file_name") == "mclogs-$k.log" && !f.has("gone_at") { kept = true } }
+                if !kept { seen.push(k.clone()); out.push(Pin { page: "log", id: "$id/$MCLO$k", label: "mclo.gs log", icon: I_FILE_TEXT, tone: INFO, at: iso(m.o("created_at")), size: 0 }) }
+            }
+        }
+    }
+    for q in t.l("requests") { for k in codes_in(q.o("spark_url"), SPARK_WEB) { if !in_texts(seen, k) { seen.push(k.clone()); out.push(Pin { page: "spark", id: k.clone(), label: "Spark profile", icon: I_FLAME, tone: NOTE, at: iso(q.o("fulfilled_at")), size: 0 }) } } }
+    // Crashes first, and the newest of each.
+    out.sort_by() { (a: Pin, b: Pin) -> std.Ordering => { let (p, q) = (a.tone == BAD, b.tone == BAD); if p != q { return if p { .Less } else { .Greater } }; if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal } } }
+    move out
+}
+priv fn in_texts(v: Vec<str>, s: str) -> bool { for x in v { if x == s { return true } }; false }
+
+/// A note about a ticket: whose, when and what. Newest first.
+struct Memo { by: str, at: f64, text: str, frost: bool }
+fn memos_of(t: J) -> Vec<Memo> {
+    let out: Vec<Memo> = []
+    let ms: view Vec<J> = t.l("messages")
+    let i: u64 = ms.len()
+    while i > 0 {
+        i -= 1
+        let m: view J = ms[i]
+        let kind: str = m.o("author_kind")
+        if !m.b("internal") || m.b("to_agent") || m.has("deleted_at") || m.has("draft_state") || kind != "staff" && kind != "agent" || m.s("content").trim().is_empty() { continue }
+        out.push(Memo { by: if m.has("author_name") { m.o("author_name") } else if kind == "agent" { frost(t) } else { "Staff" }, at: iso(m.o("created_at")), text: m.o("content"), frost: kind == "agent" })
+    }
+    if t.has("agent_notes") { out.push(Memo { by: frost(t), at: 0.0, text: t.o("agent_notes"), frost: true }) }
+    move out
+}
+
+/// The strip itself, and its notes when they're open. It moves `from` down past itself.
+pub fn Ui.pin_strip(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let path: str = ticket_path(id, "")
+    let rev: u64 = 0
+    if d.find(path) is .Some(i) { rev = d.docs[i].rev }
+    if u.pins.path != path || u.pins.rev != rev { u.pins = Pins { path: path.clone(), rev, all: pins_of(t) } }
+    let memos: Vec<Memo> = memos_of(t)
+    if u.pins.all.is_empty() && memos.is_empty() { return }
+    let pins: Pins = std.mem.replace(mut u.pins, no_pins())
+    // The newest log is loaded along with the ticket, so that it's there when it's tapped.
+    let first: u64 = 0
+    while first < pins.all.len() && !(pins.all[first].page == "log" && pins.all[first].size > 0 && pins.all[first].size <= 1_500_000) { first += 1 }
+    let crashed: bool = false
+    if first < pins.all.len() {
+        let (_, f) = halves(pins.all[first].id)
+        u.need(file_path(f), 1.0e9)
+        if d.has(file_path(f)) { u.digest_for(d, file_path(f), file_name(file_of(t, f), f)); crashed = u.digest.crash.line > 0 || !u.digest.clash.is_empty() }
+    }
+    let y: f32 = u.from
+    let h: f32 = 36.0
+    let open: str = "notes:$id"
+    let nw: f32 = if memos.is_empty() { 0.0 } else { u.width("Notes ${memos.len()}", 12.5, SEMI) + 48.0 }
+    let right: f32 = u.w - u.right - 12.0
+    if !memos.is_empty() {
+        let me: u64 = key("pn.notes")
+        let on: bool = u.on(open)
+        if u.tap(me, right - nw - 4.0, y - 4.0, nw + 16.0, h + 8.0) { u.flip(open) }
+        Canvas.rect(right - nw, y, nw, h, 12.0, if on { l.note } else { l.card })
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(right - nw, y, nw, h, 12.0, faint(l.ink, 0.08 * g)) }
+        let ink: u32 = if on { l.on_note } else { l.ink }
+        Canvas.icon(I_STICKY_NOTE, right - nw + 10.0, y + h / 2.0 - 7.0, 14.0, l.on_note)
+        u.mid("Notes ${memos.len()}", right - nw + 29.0, y + h / 2.0, 12.5, SEMI, LEFT, ink)
+        Canvas.icon(if on { I_CHEVRON_UP } else { I_CHEVRON_DOWN }, right - 17.0, y + h / 2.0 - 6.0, 12.0, ink)
+    }
+    if !pins.all.is_empty() {
+        let left: f32 = u.left
+        let room: f32 = (if nw > 0.0 { right - nw - 8.0 } else { u.w - u.right }) - left
+        let side: u64 = key_s("pins", id)
+        let at: f32 = u.roll(side, SIDE, left, y, room, h) + 12.0
+        let start: f32 = at
+        for i in 0..pins.all.len() {
+            let q: view Pin = pins.all[i]
+            // The age tells two of a kind apart.
+            let twins: u64 = 0
+            for o in pins.all { if o.label == q.label { twins += 1 } }
+            // What's in the log that's here already is known.
+            let red: bool = i == first && crashed && q.tone != BAD
+            let tone: u8 = if red { BAD } else { q.tone }
+            let word: str = u.fit(if red { "${q.label}, crashed" } else { q.label.clone() }, 12.5, SEMI, 190.0)
+            let age: str = if twins > 1 && q.at > 0.0 { span(u.now - q.at, false) } else { "" }
+            let ww: f32 = u.width(word, 12.5, SEMI)
+            let w: f32 = ww + 41.0 + (if age.is_empty() { 0.0 } else { u.width(age, 11.5, REG) + 6.0 })
+            let me: u64 = key_s("pin", q.id)
+            if u.tap(me, at, y - 4.0, w, h + 8.0) { u.go(q.page, q.id) }
+            Canvas.rect(at, y, w, h, 12.0, l.back(tone))
+            let g: f32 = u.glow(me)
+            if g > 0.01 { Canvas.rect(at, y, w, h, 12.0, faint(l.ink, 0.10 * g)) }
+            Canvas.icon(q.icon, at + 11.0, y + h / 2.0 - 7.5, 15.0, l.fore(tone))
+            u.mid(word, at + 31.0, y + h / 2.0, 12.5, SEMI, LEFT, l.fore(tone))
+            if !age.is_empty() { u.mid(age, at + 37.0 + ww, y + h / 2.0, 11.5, REG, LEFT, faint(l.fore(tone), 0.75)) }
+            at += w + 6.0
+        }
+        u.unroll(side, at - 6.0 - start + 24.0)
+        // Buttons that go on beside the notes fade out before them.
+        let r: Roll = u.rolls[u.roll_of(side)]
+        let rest: f32 = r.max - r.pos
+        if nw > 0.0 && rest > 0.5 { let k: f32 = std.num.min(1.0, rest / 24.0); Canvas.fade(left + room - 36.0, y, 36.5, h, faint(l.bg, 0.0), faint(l.bg, k)) }
+    }
+    u.pins = move pins
+    u.from = y + h + 8.0
+    if u.on(open) && !memos.is_empty() { u.memos(memos, id) }
+}
+
+/// The notes over the conversation, never more than part of the screen.
+priv fn Ui.memos(mut u: Ui, all: Vec<Memo>, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let (x, wide) = (u.x, u.wide)
+    u.column()
+    let w: f32 = u.wide
+    let roll: u64 = key_s("pn.roll", id)
+    let tall: f32 = 8.0
+    let bs: Vec<u64> = []
+    for m in all { let b: u64 = u.lay(key(m.text), m.text, w - 32.0, 13.5, REG, true); bs.push(b); tall += u.blocks[b].h + 18.0 * l.font + 16.0 }
+    let h: f32 = std.num.min(tall, std.num.max(90.0, (u.till - u.from) * (if u.ime > 0.0 { 0.3 } else { 0.42 })))
+    let y: f32 = u.from
+    Canvas.rect(u.x, y, w, h, 18.0, l.note)
+    let at: f32 = u.roll(roll, ROLL, u.x, y, w, h)
+    let y0: f32 = at
+    at += 6.0
+    for i in 0..all.len() {
+        let bh: f32 = u.blocks[bs[i]].h
+        if i > 0 { Canvas.rect(u.x + 16.0, at, w - 32.0, 1.0, 0.0, faint(l.on_note, 0.2)) }
+        Canvas.icon(if all[i].frost { I_BOT } else { I_LOCK }, u.x + 16.0, at + 8.0 + 8.0 * l.font - 6.5, 13.0, l.on_note)
+        let _ = u.line("${all[i].by}${if all[i].at > 0.0 { " · ${ago(all[i].at, u.now)}" } else { "" }}", u.x + 35.0, at + 8.0 + 8.0 * l.font, w - 52.0, 12.0, SEMI, l.on_note)
+        u.block(bs[i], u.x + 16.0, at + 8.0 + 18.0 * l.font, LEFT, l.ink)
+        at += bh + 18.0 * l.font + 16.0
+    }
+    u.unroll(roll, at + 2.0 - y0)
+    u.x = x
+    u.wide = wide
+    u.from = y + h + 6.0
+}
+
+test "what a ticket has to open" {
+    assert codes_in("see https://spark.lucko.me/abCDe12345?x and spark.lucko.me/docs", SPARK_WEB).len() == 1
+    assert codes_in("https://mclo.gs/AbC1234.", "mclo.gs/")[0] == "AbC1234"
+    let t: J = parsed("{\"id\":\"t\",\"attachments\":[{\"id\":\"1\",\"file_name\":\"latest.log\",\"kind\":\"log\",\"created_at\":\"2026-12-30T14:46:12Z\"},{\"id\":\"2\",\"file_name\":\"crash-2026.txt\",\"kind\":\"crash_report\",\"created_at\":\"2026-12-30T12:46:12Z\"},{\"id\":\"3\",\"file_name\":\"a.png\",\"kind\":\"screenshot\"},{\"id\":\"4\",\"file_name\":\"mclogs-AbC1234.log\",\"kind\":\"log\",\"gone_at\":\"2026-12-30T12:46:12Z\"}],\"messages\":[{\"content\":\"https://spark.lucko.me/abCDe12345 https://spark.lucko.me/abCDe12345\"},{\"content\":\"mclo.gs/AbC1234\"},{\"content\":\"look here\",\"internal\":true,\"author_kind\":\"staff\"}],\"agent_notes\":\"n\"}")
+    let p: Vec<Pin> = pins_of(t)
+    assert p.len() == 4
+    assert p[0].id == "t/2"
+    assert p[1].id == "t/1"
+    assert memos_of(t).len() == 2
+}

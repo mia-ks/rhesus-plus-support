@@ -90,6 +90,8 @@ pub struct Ui {
     seat: EditBox
     seated: bool
     covered: bool
+    /// The field typed in last, what was in it, and the same with the line breaks the phone's text box made.
+    broken: Option<(str, str, str)>
     tall: f32
     /// Which thing scrolls the page being drawn, and the column its content goes down in.
     page: u64
@@ -105,15 +107,18 @@ pub struct Ui {
     typed_at: f64
     talk: Talk
     reader: Reader
+    digest: Digest
+    pins: Pins
+    film: Film
 }
 
 pub fn Ui.new() -> Ui {
     Ui {
         look: look_of(json_nil(), true, no_wall()), theme: json_nil(), night: true, wall: no_wall(), w: 0.0, h: 0.0, top: 0.0, bottom: 0.0, left: 0.0, right: 0.0, ime: 0.0, t: 0.0, dt: 0.016, now: 0.0, frame: 1, moving: false, live: true,
         spots: [], cut: Cut { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, cuts: [], rolls: [], eases: [], f: Finger.new(), blocks: [],
-        buzz: 0, pulled: 0, again: false, shut_due: 0, acts: [], needs: [], form: Map.new<str, str>(), focus: "", seat: seat_none(), seated: false, covered: false, tall: 0.0,
+        buzz: 0, pulled: 0, again: false, shut_due: 0, acts: [], needs: [], form: Map.new<str, str>(), focus: "", seat: seat_none(), seated: false, covered: false, broken: .None, tall: 0.0,
         page: 0, x: 0.0, y: 0.0, wide: 0.0, y0: 0.0, from: 0.0, till: 0.0,
-        wants: [], typed_at: 0.0, talk: Talk { path: "", rev: 0, lines: [] }, reader: no_reader(),
+        wants: [], typed_at: 0.0, talk: Talk { path: "", rev: 0, lines: [] }, reader: no_reader(), digest: no_digest(), pins: no_pins(), film: no_film(),
     }
 }
 
@@ -513,12 +518,17 @@ pub fn Ui.field(mut u: Ui, name: str, label: str, hint: str, kind: u64) needs { 
 pub fn Ui.field_height(mut u: Ui, name: str, labelled: bool, kind: u64) -> f32 needs { Canvas } {
     std.num.max(if kind == 0 { 76.0 } else { 50.0 }, u.typed_height(name, u.wide - 32.0, 15.0, kind) + (if labelled { 17.0 * u.look.font } else { 0.0 }) + 26.0)
 }
+priv fn Ui.as_typed(u: Ui, name: str) -> str {
+    let s: view str = u.get(name)
+    if u.broken is .Some(b) { if b.0 == name && b.1 == s { return b.2.clone() } }
+    s.to_owned()
+}
 /// How tall the text of a field is. The keyboard's text box knows best while it has it.
 pub fn Ui.typed_height(mut u: Ui, name: str, w: f32, size: f32, kind: u64) -> f32 needs { Canvas } {
     let lead: f32 = size * 1.4 * u.look.font
     if kind != 0 { return lead }
     if u.focus == name && u.covered && u.tall > 0.0 { return std.num.max(lead, u.tall) }
-    let s: str = u.get(name).to_owned()
+    let s: str = u.as_typed(name)
     if s.is_empty() { return lead }
     let b: u64 = u.lay(key(s), s, w, size, REG, false)
     std.num.max(lead, u.blocks[b].h + (if s.ends_with("\n") { lead } else { 0.0 }))
@@ -535,7 +545,7 @@ pub fn Ui.words(mut u: Ui, name: str, hint: str, x: f32, y: f32, w: f32, h: f32,
         u.seated = true
         if u.covered { return }
     }
-    let s: str = u.get(name).to_owned()
+    let s: str = if kind == 0 { u.as_typed(name) } else { u.get(name).to_owned() }
     if s.is_empty() { let _ = u.line(hint, x, y + lead / 2.0, w, size, REG, l.dim); return }
     if kind != 0 { let _ = u.line(s, x, y + lead / 2.0, w, size, REG, l.ink); return }
     let b: u64 = u.lay(key(s), s, w, size, REG, false)

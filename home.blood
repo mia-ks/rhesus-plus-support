@@ -4,6 +4,14 @@ namespace support
 /// How many a list has, as far as it's loaded.
 priv fn some(d: Data, path: str) -> str { if !d.has(path) { return "" }; let n: u64 = d.doc(path).items().len(); if d.doc(path).s("next").is_empty() { "$n" } else { "$n+" } }
 
+/// The same for the tickets without an owner, without the hidden ones.
+priv fn Ui.free_count(u: Ui, d: Data) -> str {
+    if !d.has(FREE_PATH) { return "" }
+    let n: u64 = 0
+    for t in d.doc(FREE_PATH).items() { if !u.hides(d, t) { n += 1 } }
+    if d.doc(FREE_PATH).s("next").is_empty() { "$n" } else { "$n+" }
+}
+
 /// Which of our tickets should be answered next: one whose player waits, soonest to be released first.
 priv fn next_up(d: Data, now: f64) -> Option<u64> {
     let best: Option<u64> = .None
@@ -51,7 +59,7 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             let id: str = t.o("id")
             let b: u64 = u.lay(key_s("hero", title_of(t)), title_of(t), w - 40.0, 22.0, BOLD, false)
             let th: f32 = std.num.min(u.blocks[b].h, 62.0 * l.font)
-            let h: f32 = 148.0 + th
+            let h: f32 = 124.0 + th
             u.y += h
             if u.sees(y, h) {
                 let me: u64 = key("h.next")
@@ -66,14 +74,26 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
                 u.block(b, x + 20.0, y + 45.0, LEFT, l.on_pick)
                 u.pop_cut()
                 let gone: f64 = release_at(t, u.now)
-                let _ = u.line("#${t.n("number")} · ${player(t)} · ${ago(active_at(t), u.now)}", x + 20.0, y + 60.0 + th, w - 40.0, 13.0, REG, faint(l.on_pick, 0.85))
                 let bw: f32 = 142.0 * l.font
                 Canvas.rect(x + 20.0, y + h - 60.0, bw, 42.0, 21.0, l.main)
                 u.mid("Open ticket", x + 20.0 + bw / 2.0, y + h - 39.0, 14.5, BOLD, MID, l.on_main)
-                if gone > 0.0 && gone - u.now < 12.0 * HOUR { let _ = u.badge("Releases in ${until(gone, u.now)}", x + 30.0 + bw, y + h - 39.0, if gone - u.now < 3.0 * HOUR { BAD } else { NOTE }, .Some(I_CLOCK)) }
+                // Whose it is and since when, beside the button: on one line if there's room.
+                let ax: f32 = x + 34.0 + bw
+                let aw: f32 = x + w - 18.0 - ax
+                let who: str = "#${t.n("number")} · ${player(t)}"
+                let when: str = ago(active_at(t), u.now)
+                let soft: u32 = faint(l.on_pick, 0.85)
+                let soon: bool = gone > 0.0 && gone - u.now < 12.0 * HOUR
+                if !soon && u.width("$who · $when", 13.0, REG) <= aw { u.mid("$who · $when", ax, y + h - 39.0, 13.0, REG, LEFT, soft) }
+                else {
+                    let _ = u.line(who, ax, y + h - 49.5, aw, 13.0, MED, soft)
+                    if soon { let _ = u.badge("Releases in ${until(gone, u.now)}", ax - 2.0, y + h - 28.5, if gone - u.now < 3.0 * HOUR { BAD } else { NOTE }, .Some(I_CLOCK)) }
+                    else { let _ = u.line(when, ax, y + h - 29.5, aw, 13.0, REG, soft) }
+                }
             }
         } else if d.has(MINE_PATH) {
-            let free: u64 = d.doc(FREE_PATH).items().len()
+            let free: u64 = 0
+            for t in d.doc(FREE_PATH).items() { if !u.hides(d, t) { free += 1 } }
             u.y += 132.0
             if u.tap(key("h.none"), x, y, w, 132.0) { u.set("queue", "up_for_grabs"); u.acts.push(.Tab("tickets")) }
             Canvas.rect(x, y, w, 132.0, 28.0, l.pick)
@@ -97,56 +117,33 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         let tw: f32 = (w - 5.0) / 3.0
         for i in 0..6u64 {
             let cx: f32 = x + (i % 3).to_f32() * (tw + 2.5)
-            let cy: f32 = u.y + (i / 3).to_f32() * 86.5
+            let cy: f32 = u.y + (i / 3).to_f32() * 74.5
             let me: u64 = key_s("tile", names[i])
-            if u.tap(me, cx, cy, tw, 84.0) { match names[i] { "stats" => u.go("stats", ""), "live" => u.go("live", ""), _ => { u.set("queue", names[i]); u.set("find.q", ""); u.set("find.sent", ""); u.acts.push(.Tab("tickets")) } } }
+            if u.tap(me, cx, cy, tw, 72.0) { match names[i] { "stats" => u.go("stats", ""), "live" => u.go("live", ""), _ => { u.set("queue", names[i]); u.set("find.q", ""); u.set("find.sent", ""); u.acts.push(.Tab("tickets")) } } }
             let r: f32 = 22.0
-            Canvas.corners(cx, cy, tw, 84.0, if i == 0 { r } else { 6.0 }, if i == 2 { r } else { 6.0 }, if i == 5 { r } else { 6.0 }, if i == 3 { r } else { 6.0 }, l.card)
+            Canvas.corners(cx, cy, tw, 72.0, if i == 0 { r } else { 6.0 }, if i == 2 { r } else { 6.0 }, if i == 5 { r } else { 6.0 }, if i == 3 { r } else { 6.0 }, l.card)
             let g: f32 = u.glow(me)
-            if g > 0.01 { Canvas.rect(cx, cy, tw, 84.0, 6.0, faint(l.ink, 0.09 * g)) }
-            let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, MINE_PATH), _ => some(d, queue_path(names[i])) }
+            if g > 0.01 { Canvas.rect(cx, cy, tw, 72.0, 6.0, faint(l.ink, 0.09 * g)) }
+            let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, MINE_PATH), "up_for_grabs" => u.free_count(d), _ => some(d, queue_path(names[i])) }
             let hot: bool = n != "0" && !n.is_empty() && (i == 1 || i == 2)
-            u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 30.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink })
-            Canvas.icon(icons[i], cx + tw - 30.0, cy + 14.0, 16.0, l.dim)
-            let _ = u.line(words[i], cx + 14.0, cy + 61.0, tw - 20.0, 12.0, MED, l.dim)
+            u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 48.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink })
+            Canvas.icon(icons[i], cx + tw - 28.0, cy + 13.0, 15.0, l.dim)
+            let _ = u.line(words[i], cx + 14.0, cy + 20.5, tw - 46.0, 12.0, MED, l.dim)
         }
-        u.y += 86.5 + 84.0
+        u.y += 74.5 + 72.0
     }
 
     let feed: view Vec<J> = d.doc("/feed").items()
     if u.heading(key("h.feed"), "Needs attention", if feed.is_empty() { "" } else { "Feed" }) { u.acts.push(.Tab("feed")) }
     if u.waits(d, "/feed", 60.0, 3, 78.0) {
-        let order: Vec<u64> = feed_order(d)
+        let order: Vec<u64> = u.feed_order(d)
         let n: u64 = std.num.min(4, order.len())
         for i in 0..n { u.feed_row(d, feed[order[i]], i, n) }
         if n == 0 { let _ = u.row(key("h.calm"), Row { title: "All clear", sub: "No ticket or alert needs a person.", icon: .Some(I_CIRCLE_CHECK), tone: GOOD, arrow: false }, 0, 1) }
+        if feed.len() > order.len() { u.gap(6.0); u.para("${count((feed.len() - order.len()).to_i64(), "more needs", "more need")} a developer and ${if feed.len() - order.len() == 1 { "is" } else { "are" }} hidden.", 12.5, REG, LEFT, l.dim) }
     }
 
     if d.views() {
-        u.need("/staff", 90.0)
-        let team: view Vec<J> = d.doc("/staff").items()
-        if !team.is_empty() {
-            let here: i64 = 0
-            for m in team { if !m.b("away") { here += 1 } }
-            let _ = u.heading(key("h.team"), "Support team", "")
-            u.mid("$here available", u.x + u.wide - 4.0, u.y - 21.0, 13.0, MED, RIGHT, l.dim)
-            let side: u64 = key("h.side")
-            let at: f32 = u.roll(side, SIDE, u.x - 14.0, u.y, u.wide + 28.0, 116.0) + 14.0
-            let x0: f32 = at
-            for m in team {
-                let out: bool = m.b("away")
-                Canvas.rect(at, u.y, 88.0, 116.0, 20.0, l.card)
-                u.head(d, m.o("uuid"), m.o("name"), at + 24.0, u.y + 14.0, 40.0)
-                Canvas.rect(at + 55.0, u.y + 45.0, 14.0, 14.0, 7.0, l.card)
-                Canvas.rect(at + 57.0, u.y + 47.0, 10.0, 10.0, 5.0, if out { l.on_note } else { l.on_good })
-                let t: str = u.fit(m.o("name"), 12.5, SEMI, 78.0)
-                u.mid(t, at + 44.0, u.y + 74.0, 12.5, SEMI, MID, l.ink)
-                u.mid(if out { "Away" } else { count(m.n("claims"), "claim", "claims") }, at + 44.0, u.y + 94.0, 11.5, REG, MID, l.dim)
-                at += 92.0
-            }
-            u.unroll(side, at - 4.0 - x0 + 28.0)
-            u.y += 116.0
-        }
         let _ = u.heading(key("h.quick"), "Go to", "")
         u.need("/incidents?status=active", 120.0)
         let live: i64 = d.doc("/incidents?status=active").items().len().to_i64()
@@ -159,15 +156,21 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
 
 // ── the feed ────────────────────────────────────────────────────────────────────────────────
 
+/// Whether the switch for tickets that wait for a developer keeps this out.
+priv fn Ui.feed_hides(u: Ui, d: Data, f: J) -> bool {
+    if f.s("kind") == "alert" { return u.on(HIDE_DEV) && f.s("alert.kind").starts_with("escalation_") }
+    if f.at("ticket.summary") is .Some(t) { return u.hides(d, t) }
+    false
+}
 /// Overdue tickets first, longest wait on top, then as the backend sent them.
-pub fn feed_order(d: Data) -> Vec<u64> {
+pub fn Ui.feed_order(u: Ui, d: Data) -> Vec<u64> {
     let feed: view Vec<J> = d.doc("/feed").items()
     let late: Vec<(u64, f64)> = []
     let out: Vec<u64> = []
-    for i in 0..feed.len() { if feed[i].has("ticket.overdue") { late.push((i, iso(feed[i].o("ticket.waiting_since")))) } }
+    for i in 0..feed.len() { if feed[i].has("ticket.overdue") && !u.feed_hides(d, feed[i]) { late.push((i, iso(feed[i].o("ticket.waiting_since")))) } }
     late.sort_by() { (a: (u64, f64), b: (u64, f64)) -> std.Ordering => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
     for x in late { out.push(x.0) }
-    for i in 0..feed.len() { if !feed[i].has("ticket.overdue") { out.push(i) } }
+    for i in 0..feed.len() { if !feed[i].has("ticket.overdue") && !u.feed_hides(d, feed[i]) { out.push(i) } }
     out
 }
 
@@ -227,6 +230,8 @@ pub fn Ui.feed_row(mut u: Ui, d: Data, f: J, i: u64, n: u64) needs { Canvas } {
     let _ = u.line(title_of(t), left, y + 12.0 + 8.0 * k, right - aw - 10.0 - left, 14.5, SEMI, l.ink)
     let grab: bool = t.s("ownership") == "up_for_grabs" && d.can(P_MANAGE)
     let bw: f32 = if grab { 62.0 * k } else { 0.0 }
+    let whose: str = if taken(d, t) { if t.s("assignee_name").is_empty() { "Claimed" } else { t.o("assignee_name") } } else { "" }
+    if !whose.is_empty() { bw = std.num.min(120.0, u.width(whose, 11.0, SEMI) + 30.0) }
     let _ = u.line("#${t.n("number")} · ${t.s("contact_name")}", left, y + 15.0 + 25.0 * k, right - left - bw - 10.0, 11.5, REG, l.dim)
     let _ = u.line(if late && !f.s("ticket.overdue.label").is_empty() { "${f.s("ticket.overdue.label")} · $why_" } else { why_ }, left, y + h - 10.0 - 8.0 * k, right - left - bw - 10.0, 12.0, MED, l.fore(if late { BAD } else { tone }))
     if grab {
@@ -235,6 +240,12 @@ pub fn Ui.feed_row(mut u: Ui, d: Data, f: J, i: u64, n: u64) needs { Canvas } {
         if u.tap(c, right - bw - 6.0, by - 5.0, bw + 20.0, 46.0) && !d.sent("claim:$id") { u.change(id, "claim", "POST", "/claim", "", "Claimed #${t.n("number")}", "claimed") }
         Canvas.rect(right - bw + 4.0, by, bw, 32.0, 16.0, mix(l.pick, l.main, u.glow(c) * 0.5))
         if d.sent("claim:$id") { u.spin(right - bw / 2.0 + 4.0, by + 16.0, 6.0, 2.0, l.on_pick) } else { u.mid("Claim", right - bw / 2.0 + 4.0, by + 16.0, 12.5, BOLD, MID, l.on_pick) }
+    }
+    if !whose.is_empty() {
+        u.dim_row(x, y, w, h, i, n)
+        // Whose it is stays readable.
+        let word: str = u.fit(whose, 11.0, SEMI, 90.0)
+        let _ = u.badge(word, right - u.width(word, 11.0, SEMI) - 30.0, y + h - 10.0 - 8.0 * k, PLAIN, .Some(I_USER))
     }
 }
 
@@ -258,6 +269,13 @@ pub fn page_feed(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.y = u.from
     let tab: str = u.pick("feed.tab", "all")
     if u.chips("feed.tab", ["all", "late", "drafts", "alerts"], ["All", "Overdue", "From Frost", "Alerts"], tab) is .Some(x) { u.set("feed.tab", x) }
+    if !d.dev_only() {
+        u.y += 8.0
+        let _ = u.dev_switch(u.x)
+        let gone: u64 = d.doc("/feed").items().len() - u.feed_order(d).len()
+        if gone > 0 { u.mid("$gone hidden", u.x + u.wide - 4.0, u.y + 18.0, 12.5, MED, RIGHT, u.look.dim) }
+        u.y += 36.0
+    }
     u.from = u.y + 8.0
     u.begin(p.key)
     u.offline(d)
@@ -265,7 +283,7 @@ pub fn page_feed(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         let feed: view Vec<J> = d.doc("/feed").items()
         u.need("/projects", 600.0)
         let shown: Vec<u64> = []
-        for i in feed_order(d) {
+        for i in u.feed_order(d) {
             let alert: bool = feed[i].s("kind") == "alert"
             let frost_: bool = false
             for r in feed[i].l("ticket.reasons") { if r.text == "draft_ready" || r.text == "link_approval" || r.text == "flagged" || r.text == "agent_paused" { frost_ = true } }

@@ -90,6 +90,35 @@ pub fn owner_word(d: Data, t: J) -> (str, u8) {
     (if t.s("assignee_name").is_empty() { "Claimed" } else { t.o("assignee_name") }, PLAIN)
 }
 
+/// Somebody else has it. Nothing to do here for whoever is looking for work.
+pub fn taken(d: Data, t: J) -> bool { t.n("assignee_id") != 0 && t.s("ownership") != "agent" && t.s("ownership") != "up_for_grabs" && !mine(d, t) }
+/// It waits for a developer.
+pub fn needs_dev(t: J) -> bool { t.has("escalated_at") || t.holds("tags", "needs_dev") }
+pub const HIDE_DEV: str = "hide.dev"
+/// Whether the switch for that keeps it out of the lists. Our own tickets always stay.
+pub fn Ui.hides(u: Ui, d: Data, t: J) -> bool { u.on(HIDE_DEV) && needs_dev(t) && !mine(d, t) }
+
+/// Lays the page over a row that's somebody else's, so that it steps back behind the others.
+pub fn Ui.dim_row(u: Ui, x: f32, y: f32, w: f32, h: f32, i: u64, n: u64) needs { Canvas } { u.card(x, y, w, h, i, n, faint(u.look.bg, 0.45)) }
+
+/// The small button that keeps tickets for developers out of the lists. Answers how wide it is.
+pub fn Ui.dev_switch(mut u: Ui, x: f32) -> f32 needs { Canvas } {
+    let l: Look = u.look
+    let on: bool = u.on(HIDE_DEV)
+    let s: str = "Needs dev"
+    let h: f32 = 36.0
+    let w: f32 = u.width(s, 12.5, SEMI) + 43.0
+    let me: u64 = key("dev.switch")
+    if u.tap(me, x, u.y - 4.0, w, h + 8.0) { u.flip(HIDE_DEV); u.acts.push(.Keep) }
+    Canvas.rect(x, u.y, w, h, 12.0, if on { l.card } else { l.pick })
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, u.y, w, h, 12.0, faint(l.ink, 0.08 * g)) }
+    let ink: u32 = if on { l.dim } else { l.on_pick }
+    Canvas.icon(if on { I_EYE_OFF } else { I_WRENCH }, x + 11.0, u.y + h / 2.0 - 7.0, 14.0, ink)
+    u.mid(s, x + 31.0, u.y + h / 2.0, 12.5, SEMI, LEFT, ink)
+    w
+}
+
 /// The most telling thing about a ticket besides its status and owner.
 pub fn mark(t: J) -> (str, u8) {
     if t.b("player_says_solved") && !solved(t) { return ("Solved?", GOOD) }
@@ -135,7 +164,7 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str
     u.head(d, t.o("contact_uuid"), name, x + 12.0, y + h / 2.0 - 18.0, 36.0)
     let left: f32 = x + 60.0
     let since: f64 = waits_since(t)
-    let from: f64 = if since > 0.0 && sort != "quiet" && sort != "recent" { since } else { active_at(t) }
+    let from: f64 = if since > 0.0 && sort != "recent" { since } else { active_at(t) }
     let age: str = span(u.now - from, false)
     let tone: u8 = if since > 0.0 { wait_tone(t, u.now - from) } else { PLAIN }
     let aw: f32 = u.width(age, 11.5, SEMI)
@@ -162,10 +191,12 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str
     let sx: f32 = left
     let (own, own_tone) = owner_word(d, t)
     let (extra, extra_tone) = mark(t)
+    let own_i: u64 = 99
+    let own_at: f32 = -1.0
     let words: Vec<str> = []
     let tones: Vec<u8> = []
     if q != "open" && q != "pending" && q != "on_hold" && q != "resolved" && q != "up_for_grabs" { words.push(status_label(t.o("status"))); tones.push(status_tone(t.o("status"))) }
-    if q != "up_for_grabs" && q != "mine" && q != "live" || t.has("escalated_at") { words.push(own); tones.push(own_tone) }
+    if q != "up_for_grabs" && q != "mine" && q != "live" || t.has("escalated_at") { own_i = words.len(); words.push(own.clone()); tones.push(own_tone) }
     if t.n("priority") > 0 { words.push(priority_label(t.n("priority"))); tones.push(BAD) }
     let gone: f64 = if q == "mine" { release_at(t, u.now) } else { 0.0 }
     if gone > 0.0 && gone - u.now < 6.0 * HOUR { words.push("Releases in ${until(gone, u.now)}"); tones.push(if gone - u.now < 3.0 * HOUR { BAD } else { NOTE }) }
@@ -177,7 +208,13 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str
     for j in 0..words.len() {
         let bw2: f32 = u.width(words[j], 11.0, SEMI) + 16.0
         if sx + bw2 > end { break }
+        if j == own_i { own_at = sx }
         sx += u.badge(words[j], sx, sy, tones[j], .None) + 5.0
+    }
+    if q != "mine" && q != "watching" && q != "done" && !solved(t) && taken(d, t) {
+        u.dim_row(x, y, w, h, i, n)
+        // Whose it is stays readable.
+        if own_at >= 0.0 { let _ = u.badge(own, own_at, sy, own_tone, .None) }
     }
 }
 

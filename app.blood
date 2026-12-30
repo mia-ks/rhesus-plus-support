@@ -49,6 +49,8 @@ pub struct App {
     // What the phone last heard about the text box.
     seated: EditBox
     editing: str
+    /// The keyboard is going, and the text box with it.
+    under: bool
     seq: u64
     say: str
     say_bad: bool
@@ -76,7 +78,7 @@ pub fn App.new(wall: f64, mono: f64) -> App {
     u.now = wall
     App {
         out: [], dirty: true, wake_at: 0.0, ui: move u, d: Data.new(), server: "https://plus.polyfrost.org", state: OUT, why: "", token: "", ends: 0.0, sign: Sign.new(), reqs: [], ids: 0,
-        front: true, fronted: mono, pages: [], tab: "home", sheets: [], settings: json_nil(), seated: seat_none(), editing: "", seq: 0, say: "", say_bad: false, say_at: 0.0,
+        front: true, fronted: mono, pages: [], tab: "home", sheets: [], settings: json_nil(), seated: seat_none(), editing: "", under: false, seq: 0, say: "", say_bad: false, say_at: 0.0,
         stream: 0, stream_on: false, buffer: "", wait: 2.0, opened: false, spoiled: [], spoil_at: 0.0, drafts_at: 0.0, files: Map.new<u64, str>(), drawn: mono, minute: mono, refreshing: 0.0,
     }
 }
@@ -88,7 +90,10 @@ pub fn App.open(mut a: App, server: str, settings: str, session: str, drafts: st
     let tab: str = a.settings.s("tab").to_owned()
     if tab == "tickets" || tab == "feed" { a.tab = move tab }
     if !a.settings.s("queue").is_empty() { a.ui.set("queue", a.settings.s("queue").to_owned()) }
-    a.ui.set("sort", a.settings.s("sort").to_owned())
+    // "quiet" was an order of its own once.
+    if a.settings.s("sort") != "quiet" { a.ui.set("sort", a.settings.s("sort").to_owned()) }
+    a.ui.set(HIDE_TIPS, a.settings.s("hidden_suggestions").to_owned())
+    a.ui.set(HIDE_DEV, a.settings.s("hide_dev").to_owned())
     let d: J = parsed(drafts)
     for i in 0..d.keys.len() { a.ui.set("say:${d.keys[i]}", d.kids[i].text) }
     a.relook()
@@ -132,6 +137,8 @@ pub fn App.keep(mut a: App) {
     a.settings.set("tab", json_say(a.tab))
     a.settings.set("queue", json_say(a.ui.get("queue").to_owned()))
     a.settings.set("sort", json_say(a.ui.get("sort").to_owned()))
+    a.settings.set("hide_dev", json_say(a.ui.get(HIDE_DEV).to_owned()))
+    a.settings.set("hidden_suggestions", json_say(a.ui.get(HIDE_TIPS).to_owned()))
     a.out.push(.Keep { key: "settings", value: a.settings.write() })
 }
 fn App.keep_drafts(mut a: App) {
@@ -171,8 +178,9 @@ fn App.fetch(mut a: App, i: u64) {
         a.d.docs[i].stale = false
         return
     }
-    let url: str = if path.starts_with("http") { path.clone() } else { "${a.server}${full(path)}" }
-    let h: Vec<str> = a.heads(false)
+    let url: str = if path.starts_with("http") { a.at(path) } else { "${a.server}${full(path)}" }
+    // The session is only for the backend.
+    let h: Vec<str> = if path.starts_with("http") { [] } else { a.heads(false) }
     let id: u64 = a.http(Q_DOC, "GET", url, "", move h, 0, path, no_ask())
     a.d.docs[i].busy = id
     a.d.docs[i].stale = false
@@ -257,9 +265,9 @@ pub fn App.answered(mut a: App, id: u64, status: i64, cookie: str, after: str, b
         Q_BYE => return,
         _ => {},
     }
-    if status == 401 && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
+    if status == 401 && !q.path.starts_with("http") && a.token.len() > 0 && a.state != OUT { a.leave("Your session ended. Sign in again."); return }
     let ok: bool = status >= 200 && status < 300
-    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && q.path.ends_with("/content") { json_say(body) } else { parsed(body) }
+    let v: J = if body.is_empty() { json_nil() } else if ok && q.kind == Q_DOC && is_file_path(q.path) { json_say(unstyled(body)) } else { parsed(body) }
     match q.kind {
         Q_DOC => a.arrived(q.path, id, status, ok, after, move v),
         Q_PIC => a.uploaded(q.ask.key, status, ok, v),
@@ -367,6 +375,7 @@ pub fn App.front(mut a: App, on: bool) {
         if a.sign.poll_at > 0.0 { a.sign.poll_at = a.ui.t + 0.3 }
     } else {
         a.keep_drafts()
+        if a.ui.film.playing { a.film_do("pause", "") }
         if a.sheets.is_empty() || a.ui.focus.is_empty() { a.blur() }
     }
     a.fronted = a.ui.t
@@ -384,21 +393,37 @@ pub fn App.typed(mut a: App, s: str, _at: i64, seq: u64, tall: f64) {
     a.dirty = true
 }
 /// The keyboard was put away, and the text box with it.
-pub fn App.edit_gone(mut a: App, seq: u64) { if seq != a.seq { return }; a.editing = ""; a.ui.covered = false; a.ui.focus = ""; a.ui.ime = 0.0; a.dirty = true }
+pub fn App.edit_gone(mut a: App, seq: u64) { if seq != a.seq { return }; a.editing = ""; a.under = false; a.ui.covered = false; a.ui.focus = ""; a.ui.ime = 0.0; a.dirty = true }
+/// The same, but the text box is still there for a moment: the page draws the text under it and stays where it is.
+pub fn App.edit_under(mut a: App, seq: u64, lines: str) {
+    if a.editing.is_empty() || seq != a.seq { return }
+    a.ui.broken = if lines.is_empty() { .None } else { .Some((a.editing.clone(), a.ui.get(a.editing).to_owned(), lines.clone())) }
+    a.under = true
+    a.ui.covered = false
+    a.dirty = true
+}
 
 fn App.blur(mut a: App) {
     if !a.editing.is_empty() { a.out.push(.EditClose) }
     a.editing = ""
+    a.under = false
     a.ui.focus = ""
     a.ui.covered = false
     a.ui.ime = 0.0
     a.dirty = true
 }
 
-pub fn App.photo(mut a: App, id: u64, p: u64, w: f64, h: f64) {
+/// Why a picture didn't come, from the status the backend answered with, or 200 when the phone can't read it.
+fn photo_why(s: str) -> str {
+    match std.num.parse_i64(s) ?? 0 {
+        0 => "No connection to it", 200 => "This phone can't read it", 401 => "Your session doesn't open it", 403 => "You may not see it", 404 | 410 => "Not there any more",
+        409 => "Still being copied from Discord", 502 | 503 => "Discord doesn't send it right now", _ => "The server says $s",
+    }
+}
+pub fn App.photo(mut a: App, id: u64, p: u64, w: f64, h: f64, more: str) {
     let old: u64 = 0
     let found: bool = false
-    for x in mut a.d.photos { if x.id == id { found = true; old = x.ref; x.ref = p; x.w = w.to_f32(); x.h = h.to_f32(); x.bad = p == 0 } }
+    for x in mut a.d.photos { if x.id == id { found = true; old = x.ref; x.ref = p; x.w = w.to_f32(); x.h = h.to_f32(); if p == 0 { x.why = photo_why(more) } else { x.long = std.num.parse_f64(more) ?? 0.0 }; x.bad = p == 0 } }
     if old != 0 { a.out.push(.DropPhoto(old)) }
     if !found && p != 0 { a.out.push(.DropPhoto(p)) }
     a.dirty = true
@@ -415,7 +440,7 @@ pub fn App.inset(mut a: App, top: f64, bottom: f64, left: f64, right: f64, ime: 
     a.ui.bottom = bottom.to_f32()
     a.ui.left = left.to_f32()
     a.ui.right = right.to_f32()
-    a.ui.ime = if a.editing.is_empty() { 0.0 } else { ime.to_f32() }
+    if !a.under { a.ui.ime = if a.editing.is_empty() { 0.0 } else { ime.to_f32() } }
     a.dirty = true
 }
 
@@ -600,6 +625,7 @@ pub fn App.go(mut a: App, name: str, id: str) {
     a.blur()
     let k: u64 = key_s(name, id)
     if a.pages[a.pages.len() - 1].key == k { return }
+    if name == "log" { a.ui.set("rd.find", ""); a.ui.set("rd.line", "") }
     // An old notice would cover what's at the top of the new page.
     if a.ui.t - a.say_at > 0.5 { a.say = "" }
     a.pages.push(Page { name: name.clone(), id: id.clone(), key: k, since: a.ui.t, back: false })
@@ -656,7 +682,7 @@ fn App.perform(mut a: App) {
                 .Shut => a.shut(),
                 .Send(k) => a.send(move k),
                 .Again(s) => a.d.spoil(s),
-                .Open(s) => a.out.push(.Open(move s)),
+                .Open(s) => a.open_link(s),
                 .Copy(s) => { a.out.push(.Copy(move s)); a.tell("Copied", false) },
                 .Share(s) => a.out.push(.Share(move s)),
                 .Focus(s) => a.focus(s),
@@ -673,10 +699,25 @@ fn App.perform(mut a: App) {
     }
 }
 
+/// Profiles and logs open here, everything else in the browser.
+fn App.open_link(mut a: App, url: str) {
+    for start in ["https://mclo.gs/", "http://mclo.gs/", "mclo.gs/"] { if url.starts_with(start) { let c: str = link_code(url[start.len()..].clone()); if !c.is_empty() { a.shut_all(); a.go("log", "/$MCLO$c"); return } } }
+    for start in ["https://spark.lucko.me/", "http://spark.lucko.me/", "spark.lucko.me/"] { if url.starts_with(start) { let c: str = link_code(url[start.len()..].clone()); if !c.is_empty() && c.lower() != c { a.shut_all(); a.go("spark", c); return } } }
+    a.out.push(.Open(url.clone()))
+}
+/// The letters and numbers a short link ends in, or nothing if it's another kind of link.
+pub fn link_code(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && (s.byte(i) >= 48 && s.byte(i) <= 57 || s.byte(i) >= 65 && s.byte(i) <= 90 || s.byte(i) >= 97 && s.byte(i) <= 122) { i += 1 }
+    if i < 5 || i > 16 || i < s.len() && s.byte(i) != 63 && s.byte(i) != 35 && s.byte(i) != 47 { return "" }
+    s[0..i].clone()
+}
+
 pub fn App.focus(mut a: App, name: str) {
-    if a.ui.focus == name && !a.editing.is_empty() { return }
+    if a.ui.focus == name && !a.editing.is_empty() && !a.under { return }
     // The next drawing says where the field is; `seat` then puts the text box there.
     a.editing = ""
+    a.under = false
     a.ui.covered = false
     a.ui.tall = 0.0
     a.ui.focus = name.clone()
@@ -758,6 +799,7 @@ pub fn App.draw(mut a: App, t: f64) needs { Canvas } {
     // What was pressed or held but isn't there any more.
     a.ui.f.fire = 0
     a.ui.f.held = 0
+    a.ui.f.swiped = 0
     if a.ui.pulled != 0 { a.again(); a.ui.pulled = 0 }
     if a.ui.shut_due != 0 { a.ui.shut_due = 0; a.shut() }
     a.supply()
@@ -765,6 +807,7 @@ pub fn App.draw(mut a: App, t: f64) needs { Canvas } {
     // What a tap focuses now is only drawn, and so given its place, in the next frame.
     a.seat()
     a.perform()
+    a.film_watch()
     a.pictures()
     a.ui.sweep()
     if a.ui.moving { a.dirty = true }
@@ -805,7 +848,7 @@ fn App.draw_nav(mut a: App) needs { Canvas } {
     let words: [str; 4] = ["Home", "Tickets", "Feed", "More"]
     let icons: [u32; 4] = [I_HOUSE, I_INBOX, I_BELL, I_LAYOUT_GRID]
     let w: f32 = a.ui.w / 4.0
-    let more: bool = !a.d.doc("/feed").items().is_empty()
+    let more: bool = !a.ui.feed_order(a.d).is_empty()
     for i in 0..4u64 {
         let x: f32 = w * i.to_f32()
         let me: u64 = key_s("nav", names[i])

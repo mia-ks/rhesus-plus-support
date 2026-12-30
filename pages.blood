@@ -11,6 +11,8 @@ pub fn draw_page(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         "ticket" => page_ticket(mut u, d, p),
         "details" => page_details(mut u, d, p),
         "file" => page_file(mut u, d, p),
+        "log" => page_log(mut u, d, p),
+        "spark" => page_spark(mut u, d, p),
         "status" => page_status(mut u, d, p),
         "notify" => page_notify(mut u, d, p),
         "theme" => page_theme(mut u, d, p),

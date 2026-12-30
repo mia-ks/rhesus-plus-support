@@ -144,7 +144,11 @@ priv fn do_http(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
         if bad.is_empty() && status > 0 {
             cookie = session_cookie(env, c)
             after = j_str(env, j_get(env, c, c"getHeaderField", c"(Ljava/lang/String;)Ljava/lang/String;", [j_text(env, "Retry-After")]))
-            body = std.text.from_utf8_lossy(drink(env, answer_stream(env, c, status), 48_000_000))
+            let spark: bool = parts[1].contains(SPARK_RAW[7..]) && status == 200
+            let kind: str = if spark { j_str(env, j_get(env, c, c"getContentType", c"()Ljava/lang/String;", [0])) } else { "" }
+            let raw: Vec<u8> = drink(env, answer_stream(env, c, status), 48_000_000)
+            // A profile is megabytes of calls. Only what its page shows goes on from here.
+            body = if spark && !j_waits(env) { spark_digest(raw, kind) } else { std.text.from_utf8_lossy(raw) }
             bad = j_trouble(env)
             if !bad.is_empty() { status = 0 }
         } else { status = 0 }
@@ -161,12 +165,16 @@ priv const PHOTO_MOST: i32 = 2400
 priv fn do_photo(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
     let parts: Vec<str> = unpack(l.body)
     if parts[1].starts_with("content://") { do_thumb(h, env, l.a, parts[1]); return }
-    let c: u64 = connect(env, parts, 10000, 25000, true)
+    if l.b == 1 { do_still(h, env, l.a, parts); return }
+    // What needs the session is asked for just like a ticket is, and never kept by Java.
+    let own: bool = parts.len() > 3
+    let c: u64 = connect(env, parts, 10000, 25000, !own)
     let bmp: u64 = 0
     let size: u64 = 0
+    let status: i32 = 0
     if c != 0 && !j_threw(env) {
-        let status: i32 = j_num(env, c, c"getResponseCode", c"()I", [0])
-        if !j_threw(env) && status == 200 {
+        status = j_num(env, c, c"getResponseCode", c"()I", [0])
+        if j_threw(env) { status = 0 } else if status == 200 {
             let raw: Vec<u8> = drink(env, answer_stream(env, c, 200), 40_000_000)
             if !j_threw(env) && raw.len() > 0 {
                 let a: u64 = j_bytes(env, raw)
@@ -189,8 +197,73 @@ priv fn do_photo(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
             }
         }
     }
+    let bad: str = j_trouble(env)
+    if bmp == 0 && own { say_log(h, "a picture: $status $bad") }
+    post(h.app.in_, letter_of(R_PHOTO, l.a, bmp, size, if bmp == 0 { "$status" } else { "" }))
+}
+
+/// Loads a video into a file, for the player, and answers with a picture from its start.
+priv fn do_still(h: Host, env: u64, id: u64, parts: Vec<str>) needs { All, std.Unsafe } {
+    let name: str = parts[2].clone()
+    let status: i32 = 200
+    let to: u64 = film_file(env, h.me, name)
+    let bmp: u64 = 0
+    let size: u64 = 0
+    let long: i64 = 0
+    if !name.is_empty() && (j_yes(env, to, c"exists", c"()Z", [0]) || fetch_to(h, env, parts, "$name.part${id}", to, mut status)) {
+        let q: u64 = j_make(env, c"android/media/MediaMetadataRetriever", c"()V", [0])
+        j_do(env, q, c"setDataSource", c"(Ljava/lang/String;)V", [j_get(env, to, c"getPath", c"()Ljava/lang/String;", [0])])
+        if !j_waits(env) {
+            long = film_says(env, q, 9)
+            // Many start black.
+            let at: i64 = std.num.min(long * 250, 700_000)
+            let b: u64 = j_get(env, q, c"getScaledFrameAtTime", c"(JIII)Landroid/graphics/Bitmap;", [at.to_u64(), ji(3), ji(1280), ji(1280)])
+            if j_threw(env) || b == 0 { b = j_get(env, q, c"getFrameAtTime", c"()Landroid/graphics/Bitmap;", [0]) }
+            if b != 0 && !j_waits(env) {
+                size = j_num(env, b, c"getWidth", c"()I", [0]).to_u64() | (j_num(env, b, c"getHeight", c"()I", [0]).to_u64() << 32)
+                bmp = j_keep(env, b)
+            }
+        }
+        let bad: str = j_trouble(env)
+        if !bad.is_empty() { say_log(h, "a video: $bad") }
+        j_do(env, q, c"release", c"()V", [0])
+    }
     let _ = j_threw(env)
-    post(h.app.in_, letter(R_PHOTO, l.a, bmp, size))
+    post(h.app.in_, letter_of(R_PHOTO, id, bmp, size, if bmp == 0 { "$status" } else { "${long.to_f64() / 1000.0}" }))
+}
+/// Downloads into a file of its own, which only gets its real name once it's whole.
+priv fn fetch_to(h: Host, env: u64, parts: Vec<str>, part: str, to: u64, mut status: i32) -> bool needs { All, std.Unsafe } {
+    let c: u64 = connect(env, parts, 10000, 30000, false)
+    status = 0
+    if j_threw(env) || c == 0 { return false }
+    status = j_num(env, c, c"getResponseCode", c"()I", [0])
+    if j_threw(env) { status = 0; return false }
+    if status != 200 { return false }
+    let from: u64 = answer_stream(env, c, 200)
+    let tmp: u64 = film_file(env, h.me, part)
+    let out: u64 = j_make(env, c"java/io/FileOutputStream", c"(Ljava/io/File;)V", [tmp])
+    let whole: bool = false
+    if from != 0 && out != 0 && !j_waits(env) {
+        let a: u64 = j_room(env, 65536)
+        let read: u64 = j_method(env, j_class_of(env, from), c"read", c"([B)I")
+        let write: u64 = j_method(env, j_class_of(env, out), c"write", c"([BII)V")
+        let all: i64 = 0
+        while all < 120_000_000 {
+            let n: i32 = j_int(env, from, read, [a])
+            if j_waits(env) { break }
+            if n < 0 { whole = true; break }
+            j_void(env, out, write, [a, 0, ji(n)])
+            if j_waits(env) { break }
+            all += n.to_i64()
+        }
+    }
+    let bad: str = j_trouble(env)
+    if !bad.is_empty() { say_log(h, "a video: $bad"); whole = false; status = 0 }
+    if from != 0 { j_do(env, from, c"close", c"()V", [0]); let _ = j_threw(env) }
+    if out != 0 { j_do(env, out, c"close", c"()V", [0]); if j_threw(env) { whole = false } }
+    if whole { return j_yes(env, tmp, c"renameTo", c"(Ljava/io/File;)Z", [to]) }
+    let _ = j_yes(env, tmp, c"delete", c"()Z", [0])
+    false
 }
 
 /// A small version of one of the phone's own pictures, made by Android.
@@ -203,7 +276,7 @@ priv fn do_thumb(h: Host, env: u64, id: u64, at: str) needs { All, std.Unsafe } 
         size = j_num(env, b, c"getWidth", c"()I", [0]).to_u64() | (j_num(env, b, c"getHeight", c"()I", [0]).to_u64() << 32)
         bmp = j_keep(env, b)
     }
-    post(h.app.in_, letter(R_PHOTO, id, bmp, size))
+    post(h.app.in_, letter_of(R_PHOTO, id, bmp, size, ""))
 }
 priv fn phone_uri(env: u64, at: str) -> u64 needs { All, std.Unsafe } { j_of(env, c"android/net/Uri", c"parse", c"(Ljava/lang/String;)Landroid/net/Uri;", [j_text(env, at)]) }
 

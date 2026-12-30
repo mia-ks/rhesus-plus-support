@@ -27,6 +27,8 @@ was signed with the same key.
 `tools/run.sh` and `tools/tour.sh` tap around with [agent-device](https://github.com/callstack/agent-device). Without it, install
 `build/mock.apk` by hand.
 
+The videos in its tickets are made with `ffmpeg`.
+
 A message with "fail" in it is refused, and "ping" gets an answer from the player.
 
 ## Test
@@ -44,6 +46,7 @@ missing, and with empty ones. The answers come from `tests/answers.json`, which
 - `net.blood` has the threads that load, upload and listen for live updates.
 - `app.blood` is the app without a phone: what happened goes in, `Vec<Out>` comes out, and `draw` only needs a `Canvas`.
 - `ui.blood`, `touch.blood`, `text.blood` are what the pages are made of.
+- `log.blood` reads game logs and crash reports, `spark.blood` reads Spark profiles, `film.blood` and `filming.blood` play videos.
 
 ## What it can't do
 

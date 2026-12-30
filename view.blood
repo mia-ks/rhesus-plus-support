@@ -70,13 +70,15 @@ pub fn page_details(mut u: Ui, d: Data, p: Page) needs { Canvas } {
 
     let c: str = "client_info"
     let (n2, v2) = (Vec.new<str>(), Vec.new<str>())
+    let os: str = if t.has("$c.os") { t.o("$c.os") } else { t.o("log_summary.os") }
+    note(mut n2, mut v2, "System", os)
+    note(mut n2, mut v2, "Architecture", if !t.has("$c.arch") { arch_word(os) } else if arch_word(t.o("$c.arch")).is_empty() { t.o("$c.arch") } else { arch_word(t.o("$c.arch")) })
+    note(mut n2, mut v2, "Graphics", if t.has("$c.gpu_model") { "${t.s("$c.gpu_vendor")} ${t.s("$c.gpu_model")}" } else { t.o("log_summary.gpu") })
     note(mut n2, mut v2, "Minecraft", if t.has("$c.mc_version") { t.o("$c.mc_version") } else { t.o("log_summary.minecraft_version") })
     note(mut n2, mut v2, "Loader", if t.has("$c.loader") { t.o("$c.loader") } else { "${t.s("log_summary.loader")} ${t.s("log_summary.loader_version")}" })
     note(mut n2, mut v2, "Launcher", if t.has("$c.launcher") { t.o("$c.launcher") } else { t.o("log_summary.launcher") })
     note(mut n2, mut v2, "PolyPlus", t.o("$c.polyplus_version"))
     note(mut n2, mut v2, "Java", if t.has("$c.java") { t.o("$c.java") } else { t.o("log_summary.java") })
-    note(mut n2, mut v2, "System", if t.has("$c.os") { "${t.s("$c.os")} ${t.s("$c.arch")}" } else { t.o("log_summary.os") })
-    note(mut n2, mut v2, "Graphics", if t.has("$c.gpu_model") { "${t.s("$c.gpu_vendor")} ${t.s("$c.gpu_model")}" } else { t.o("log_summary.gpu") })
     note(mut n2, mut v2, "Renderer", if t.has("$c.renderer") { t.o("$c.renderer") } else { t.o("log_summary.renderer") })
     if t.n("$c.system_ram_mb") > 0 { note(mut n2, mut v2, "Memory", "${if t.n("$c.allocated_ram_mb") > 0 { "${t.n("$c.allocated_ram_mb")} of " } else { "" }}${t.n("$c.system_ram_mb")} MB") }
     let own: str = ""
@@ -103,7 +105,7 @@ pub fn page_details(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         u.title("What their log says")
         u.facts("fx.log", n3, v3)
         u.gap(6.0)
-        if t.has("$s.attachment_id") { if u.button(key("dt.log"), "Read the log", .Some(I_FILE_TEXT), u.x, u.y, u.wide, 46.0, TONAL, false) { u.go("file", "$id/${t.s("$s.attachment_id")}") }; u.gap(48.0) }
+        if t.has("$s.attachment_id") { if u.button(key("dt.log"), "Read the log", .Some(I_FILE_TEXT), u.x, u.y, u.wide, 46.0, TONAL, false) { u.go("log", "$id/${t.s("$s.attachment_id")}") }; u.gap(48.0) }
         if t.has("$s.fingerprint") { if u.button(key("dt.crash"), "Other tickets with this crash", .Some(I_BUG), u.x, u.y, u.wide, 46.0, GREY, false) { u.go("crash", t.o("$s.fingerprint")) }; u.gap(48.0) }
     }
 
@@ -114,8 +116,8 @@ pub fn page_details(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         for i in 0..files.len() {
             let f: view J = files[i]
             let fid: str = f.o("id")
-            if u.row(key_s("df", fid), Row { title: f.o("file_name"), sub: "${size_text(f.n("size_bytes"))} · ${ago(iso(f.o("created_at")), u.now)}${if f.has("gone_at") { " · gone" } else { "" }}", icon: .Some(if is_image(f) { I_IMAGE } else if f.s("kind") == "crash_report" { I_BUG } else { I_FILE_TEXT }), tone: if f.s("kind") == "crash_report" { BAD } else { INFO } }, i, files.len()) {
-                if is_text(f) { u.go("file", "$id/$fid") } else if is_image(f) { u.sheet("picture", "$id/$fid") } else { u.acts.push(.File { ready: false, parts: [file_path(fid), f.o("file_name"), f.o("content_type")] }) }
+            if u.row(key_s("df", fid), Row { title: f.o("file_name"), sub: "${size_text(f.n("size_bytes"))} · ${ago(iso(f.o("created_at")), u.now)}${if f.has("gone_at") { " · gone" } else { "" }}", icon: .Some(if is_video(f) { I_PLAY } else if is_image(f) { I_IMAGE } else if f.s("kind") == "crash_report" { I_BUG } else { I_FILE_TEXT }), tone: if f.s("kind") == "crash_report" { BAD } else { INFO } }, i, files.len()) {
+                if is_text(f) { u.go("log", "$id/$fid") } else if is_image(f) || is_video(f) { u.sheet("picture", "$id/$fid") } else { u.acts.push(.File { ready: false, parts: [file_path(fid), f.o("file_name"), f.o("content_type")] }) }
             }
         }
     }
@@ -153,8 +155,8 @@ pub fn build_state(b: J) -> str {
 // ── reading a file ──────────────────────────────────────────────────────────────────────────
 
 /// A file cut into rows as wide as the screen. `rows`: from, to, and the line's number if it starts one.
-pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64 }
-pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0 } }
+pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64, mark: u64 }
+pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0, mark: 0 } }
 
 pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
     let out: Vec<(u64, u64, u64)> = []
@@ -216,9 +218,9 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let (id, fid) = halves(p.id)
     let t: view J = d.ticket(id)
     let f: view J = file_of(t, fid)
-    let name: str = f.o("file_name")
+    let name: str = file_name(f, fid)
     let path: str = file_path(fid)
-    u.bar(if name.is_empty() { "File" } else { name.clone() }, "${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · private parts removed" } else { "" }}", 92.0)
+    u.bar(name, "${if f.n("size_bytes") > 0 { size_text(f.n("size_bytes")) } else { "" }}${if f.b("redacted") { " · private parts removed" } else { "" }}", 92.0)
     let ready: bool = d.has(path)
     if ready {
         if u.knob(key("rd.share"), I_SHARE_2, u.w - 76.0, u.top + 30.0, 20.0, 20.0, 0, l.ink) { u.sheet("share file", p.id) }
@@ -237,7 +239,7 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if d.find(path) is .Some(i) { rev = d.docs[i].rev }
     let s: view str = d.doc(path).text
     let k: Reader = std.mem.replace(mut u.reader, no_reader())
-    if k.path != path || k.rev != rev || k.cols != cols { k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0 } }
+    if k.path != path || k.rev != rev || k.cols != cols { k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0, mark: 0 } }
     let word: str = u.get("rd.find").trim()
     let lead: f32 = 16.5 * l.font
     let jump: bool = false
@@ -245,9 +247,9 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     // Where to look first: the exception, warnings, and the end.
     if word.is_empty() {
         u.y += 8.0
-        let names: [str; 5] = ["Caused by", "Exception", "ERROR", "WARN", "Mixin"]
-        let ons: [bool; 5] = [false, false, false, false, false]
-        if u.tags("rd.jump", names[0..5], names[0..5], ons[0..5]) is .Some(x) { u.acts.push(.Do { what: "find in file", id: x }) }
+        let names: [str; 4] = ["modpack", "Caused by", "Exception", "ERROR"]
+        let ons: [bool; 4] = [false, false, false, false]
+        if u.tags("rd.jump", names[0..4], names[0..4], ons[0..4]) is .Some(x) { u.acts.push(.Do { what: "find in file", id: x }) }
     } else {
         u.y += 4.0
         let n: u64 = k.hits.len()
@@ -261,7 +263,19 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.from = u.y + 8.0
     let foot: f32 = u.till
     let r: u64 = u.roll_of(p.key)
-    if jump { u.rolls[r].total = k.rows.len().to_f32() * lead + 40.0; u.rolls[r].max = std.num.max(0.0, u.rolls[r].total - (foot - u.from)); u.rolls[r].pos = std.num.clamp(k.hits[k.at].to_f32() * lead - (foot - u.from) * 0.35, 0.0, u.rolls[r].max); u.rolls[r].vel = 0.0; u.rolls[r].aim = -1.0; u.moving = true }
+    let to: Option<u64> = if jump { .Some(k.hits[k.at]) } else { .None }
+    // Opened at a line, which stays marked.
+    let line: str = u.get("rd.line").to_owned()
+    if !line.is_empty() {
+        u.set("rd.line", "")
+        k.mark = u64_of(line)
+        if k.mark > 0 && !k.rows.is_empty() {
+            let q: u64 = k.rows.len() - 1
+            if k.mark != END_LINE { q = 0; while q + 1 < k.rows.len() && k.rows[q].2 != k.mark { q += 1 } }
+            to = .Some(q)
+        }
+    }
+    if to is .Some(q) { u.rolls[r].total = k.rows.len().to_f32() * lead + 40.0; u.rolls[r].max = std.num.max(0.0, u.rolls[r].total - (foot - u.from)); u.rolls[r].pos = std.num.clamp(q.to_f32() * lead - (foot - u.from) * 0.35, 0.0, u.rolls[r].max); u.rolls[r].vel = 0.0; u.rolls[r].aim = -1.0; u.moving = true }
     Canvas.rect(0.0, u.from - 4.0, u.w, u.h - u.from + 4.0, 0.0, l.low)
     u.page = p.key
     let top: f32 = u.roll(p.key, ROLL, 0.0, u.from, u.w, foot - u.from)
@@ -273,8 +287,10 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let from: u64 = std.num.min(first, k.rows.len())
     while from > 0 && from < k.rows.len() && k.rows[from].2 == 0 { from -= 1 }
     let ink: u32 = l.ink
+    let lit: bool = false
     for i in from..last {
         if k.rows[i].2 > 0 {
+            lit = k.rows[i].2 == k.mark
             let end: u64 = i + 1
             while end < k.rows.len() && k.rows[end].2 == 0 && end - i < 8 { end += 1 }
             ink = row_ink(l, s[k.rows[i].0..k.rows[end - 1].1].clone())
@@ -282,6 +298,7 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if i < first { continue }
         let y: f32 = top + i.to_f32() * lead
         let (a, b, n) = k.rows[i]
+        if lit { Canvas.rect(0.0, y, u.w, lead, 0.0, l.pick) }
         if hit < k.hits.len() && k.hits[hit] == i { Canvas.rect(gut - 4.0, y, u.w - gut, lead, 4.0, if k.hits[k.at] == i { l.pick } else { l.note }); hit += 1 }
         if n > 0 { u.mid("$n", gut - 10.0, y + lead / 2.0, 9.0, MONO_, RIGHT, faint(l.dim, 0.7)) }
         let bit: str = s[a..b].clone()
@@ -308,6 +325,8 @@ pub fn sheet_share_file(mut u: Ui, d: Data, at: str) needs { Canvas } {
 pub fn draw_picture(mut u: Ui, d: Data, s: Layer) needs { Canvas } {
     let (t, fid) = halves(s.id)
     let f: view J = file_of(d.ticket(t), fid)
+    let name: str = if fid.starts_with("https://") { media_name(fid) } else { f.o("file_name") }
+    if is_video(f) || is_film_name(name) { draw_film(mut u, d, s, f, fid, name); return }
     let (pic, pw, ph, bad) = u.photo(d, file_path(fid))
     Canvas.rect(0.0, 0.0, u.w, u.h, 0.0, faint(0x000000FF, 0.92 * s.k))
     let me: u64 = key_n("zoom", s.key)
@@ -329,11 +348,11 @@ pub fn draw_picture(mut u: Ui, d: Data, s: Layer) needs { Canvas } {
         u.f.zy = std.num.clamp(u.f.zy, -my, my)
         let grow: f32 = z * (0.92 + 0.08 * s.k)
         Canvas.image(pic, u.w / 2.0 + u.f.zx - w * grow / 2.0, u.h / 2.0 + u.f.zy - h * grow / 2.0, w * grow, h * grow, 0.0)
-    } else if bad { u.mid("This picture can't be loaded.", u.w / 2.0, u.h / 2.0, 15.0, MED, MID, 0xFFFFFFFF) } else { u.spin(u.w / 2.0, u.h / 2.0, 13.0, 3.0, 0xFFFFFFFF) }
+    } else if bad { u.mid("This picture can't be loaded.", u.w / 2.0, u.h / 2.0 - 8.0, 15.0, MED, MID, 0xFFFFFFFF); u.mid(d.photo_why(file_path(fid)), u.w / 2.0, u.h / 2.0 + 16.0, 13.0, REG, MID, 0xFFFFFFB3) } else { u.spin(u.w / 2.0, u.h / 2.0, 13.0, 3.0, 0xFFFFFFFF) }
     let y: f32 = u.top + 30.0
     if u.f.zoom < 1.05 {
-        let _ = u.line(f.o("file_name"), 62.0, y, u.w - 130.0, 15.0, SEMI, faint(0xFFFFFFFF, s.k))
-        if u.knob(key("pc.save"), I_DOWNLOAD, u.w - 32.0, y, 20.0, 21.0, 0x00000066, 0xFFFFFFFF) { u.acts.push(.File { ready: false, parts: [file_path(fid), f.o("file_name"), if f.s("content_type").is_empty() { "image/png" } else { f.o("content_type") }] }) }
+        let _ = u.line(name, 62.0, y, u.w - 130.0, 15.0, SEMI, faint(0xFFFFFFFF, s.k))
+        if u.knob(key("pc.save"), I_DOWNLOAD, u.w - 32.0, y, 20.0, 21.0, 0x00000066, 0xFFFFFFFF) { u.acts.push(.File { ready: false, parts: [file_path(fid), name.clone(), if f.s("content_type").is_empty() { "image/png" } else { f.o("content_type") }] }) }
     }
     if u.knob(key("pc.x"), I_X, 32.0, y, 20.0, 22.0, 0x00000066, 0xFFFFFFFF) { u.acts.push(.Shut) }
 }

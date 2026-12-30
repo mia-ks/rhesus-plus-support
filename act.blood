@@ -2,6 +2,7 @@
 namespace support
 
 pub fn App.act(mut a: App, what: str, id: str) {
+    if what.starts_with("film ") { a.film_do(what[5..].clone(), id); return }
     if what.starts_with("say.") { a.say(id, what[4..].clone()); return }
     match what {
         "say" => a.say(id, ""),
@@ -21,6 +22,12 @@ pub fn App.act(mut a: App, what: str, id: str) {
             let s: str = message_of(a.d.ticket(t), m).o("content")
             if what == "quote" {
                 let out: str = ""
+                let of: view J = a.d.ticket(t)
+                let said: view J = message_of(of, m)
+                // Nothing but files: their names.
+                if s.trim().is_empty() { for f in said.l("attachment_ids") { if !s.is_empty() { s.push("\n") }; s.push(file_of(of, f.text).s("file_name")) } }
+                // What only staff see doesn't end up in a reply to the player.
+                if (said.b("internal") || said.b("to_agent")) && mode_of(a.ui, a.d, of, t) == "reply" { a.ui.set("mode:$t", "note") }
                 for l in s.lines() { out.push("> "); out.push(l); out.push("\n") }
                 a.add_text(t, out)
             } else { a.add_text(t, s); a.ui.set("mode:$t", "reply") }
@@ -152,11 +159,14 @@ pub fn App.pictures(mut a: App) {
         if known || on_way >= 24 { continue }
         on_way += 1
         a.ids += 1
-        let own: bool = url.starts_with("/")
-        let parts: Vec<str> = ["GET", if own { "${a.server}${full(url)}" } else { url.clone() }, ""]
-        if own { parts.push("Authorization"); parts.push("Bearer ${a.token}") }
-        a.d.photos.push(Photo { url: url.clone(), id: a.ids, ref: 0, w: 0.0, h: 0.0, bad: false, seen: now, at: a.ui.t })
-        a.out.push(.Photo { id: a.ids, parts: move parts })
+        let film: bool = url.starts_with(FILM)
+        let at: str = if film { url[FILM.len()..].clone() } else { url.clone() }
+        let own: bool = at.starts_with("/")
+        let parts: Vec<str> = ["GET", if own { "${a.server}${full(at)}" } else { at.clone() }, ""]
+        if own { parts.push("Authorization"); parts.push("Bearer ${a.token}"); parts.push("Accept"); parts.push("*/*") }
+        if film { parts[2] = film_name(at) }
+        a.d.photos.push(Photo { url: url.clone(), id: a.ids, ref: 0, w: 0.0, h: 0.0, long: 0.0, why: "", bad: false, seen: now, at: a.ui.t })
+        a.out.push(.Photo { id: a.ids, film, parts: move parts })
     }
     if a.d.photos.len() < 90 { return }
     let kept: Vec<Photo> = []
@@ -171,6 +181,13 @@ pub fn App.pictures(mut a: App) {
 pub fn App.act_more(mut a: App, what: str, id: str) {
     match what {
         "find in file" => a.write("rd.find", id),
+        "browse" => a.out.push(.Open(id.clone())),
+        "find in log" | "open log at" => {
+            let at: str = a.pages[a.pages.len() - 1].id.clone()
+            a.ui.set("rd.find", if what == "find in log" { id.clone() } else { "" })
+            a.ui.set("rd.line", if what == "find in log" { "0" } else { id.clone() })
+            a.go("file", at)
+        },
         _ => a.tell("$what $id", true),
     }
 }

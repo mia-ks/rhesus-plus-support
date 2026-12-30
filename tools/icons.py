@@ -12,7 +12,7 @@ settings-2 log-in log-out key-round copy external-link link unlink refresh-cw re
 messages-square paperclip image file-text file-code download share-2 git-merge split chevrons-up hand pause trash-2 pencil star
 thumbs-down thumbs-up at-sign history rocket gamepad-2 globe palette moon sun monitor snowflake wrench graduation-cap folder badge-check
 rotate-ccw calendar flag ban lock activity circle circle-dot type sparkles smartphone cloud-off git-pull-request circle-dot-dashed
-clipboard-paste save layers cpu flame arrow-down-up smile minus maximize-2""".split()
+clipboard-paste save layers cpu flame arrow-down-up smile minus maximize-2 volume-2 volume-x""".split()
 def num(v): return re.sub(r"\.0+$", "", f"{v:.4f}".rstrip("0").rstrip(".") if "." in f"{v:.4f}" else f"{v}")
 def alone(d):
     """A path that starts with `m` starts at 0,0, but once joined to others it wouldn't any more."""

@@ -9,6 +9,8 @@ pub const ROLL: u8 = 2
 pub const SIDE: u8 = 3
 pub const SHEET: u8 = 4
 pub const ZOOM: u8 = 5
+/// Follows a finger to either side and does something when let go far enough out.
+pub const SWIPE: u8 = 6
 
 @derive(Copy) pub struct Spot { id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32 }
 @derive(Copy) pub struct Cut { x: f32, y: f32, w: f32, h: f32 }
@@ -59,6 +61,11 @@ pub struct Finger {
     glow: f32
     was: u64
     fade: f32
+    /// What is swiped, how far it moved, whether that's far enough, and what was let go there. The last is good for one frame.
+    swipe: u64
+    slide: f32
+    far: bool
+    swiped: u64
     // Two fingers on a picture: how far apart they were, and the picture's size and place.
     two: bool
     bx: f32
@@ -72,11 +79,13 @@ pub struct Finger {
 
 pub fn Finger.new() -> Finger {
     Finger { down: false, x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, t: 0.0, moved: false, drag: 0, side: false, marks: [], hot: 0, hot_kind: 0, fire: 0, held: 0, at_x: 0.0, at_y: 0.0,
-        glow: 0.0, was: 0, fade: 0.0, two: false, bx: 0.0, by: 0.0, apart: 0.0, zoom: 1.0, zx: 0.0, zy: 0.0, pan: false }
+        glow: 0.0, was: 0, fade: 0.0, swipe: 0, slide: 0.0, far: false, swiped: 0, two: false, bx: 0.0, by: 0.0, apart: 0.0, zoom: 1.0, zx: 0.0, zy: 0.0, pan: false }
 }
 
 pub const SLOP: f32 = 9.0
 pub const HOLD: f64 = 0.42
+/// How far a swipe has to go.
+pub const SWIPE_FAR: f32 = 56.0
 
 /// A number for a name, to tell widgets apart by.
 @overflow(wrap) pub fn key(s: str) -> u64 {
@@ -110,6 +119,14 @@ pub fn Ui.tap_hold(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> u8 {
     if u.f.fire == id { u.f.fire = 0; return 1 }
     if u.f.held == id { u.f.held = 0; return 2 }
     0
+}
+/// How far something is swiped to a side. Below 0 is left.
+pub fn Ui.slide(u: Ui, id: u64) -> f32 { if u.f.swipe == id { u.f.slide } else { 0.0 } }
+/// Whether it was swiped far enough and let go since the last frame.
+pub fn Ui.swiped(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
+    u.spot(id, SWIPE, x, y, w, h)
+    if u.f.swiped == id { u.f.swiped = 0; return true }
+    false
 }
 /// How lit up a pressed thing is, 0 to 1.
 pub fn Ui.glow(u: Ui, id: u64) -> f32 { if u.f.hot == id { u.f.glow } else if u.f.was == id { u.f.fade } else { 0.0 } }
@@ -146,6 +163,7 @@ pub fn Ui.touch(mut u: Ui, kind: u32, x: f32, y: f32, t: f64) {
             u.f.apart = apart(u.f.x - x, u.f.y - y)
             u.f.hot = 0
             u.f.moved = true
+            if u.f.drag == u.f.swipe { u.f.drag = 0 }
         },
         5 => { u.f.bx = x; u.f.by = y; u.pinch() },
         _ => { u.f.two = false; u.f.sx = u.f.x; u.f.sy = u.f.y },
@@ -176,6 +194,7 @@ priv fn Ui.finger_down(mut u: Ui, x: f32, y: f32, t: f64) {
     u.f.drag = 0
     u.f.hot = 0
     u.f.pan = false
+    u.f.swiped = 0
     u.f.marks.clear()
     u.f.marks.push(Mark { t, x, y })
     // The last one drawn is on top.
@@ -183,7 +202,7 @@ priv fn Ui.finger_down(mut u: Ui, x: f32, y: f32, t: f64) {
     while i > 0 {
         i -= 1
         let s: Spot = u.spots[i]
-        if !inside(s, x, y) { continue }
+        if !inside(s, x, y) || s.kind == SWIPE { continue }
         if s.kind <= TAP_HOLD { if u.f.hot == 0 { u.f.hot = s.id; u.f.hot_kind = s.kind; u.f.glow = 0.0 } }
         else {
             // A finger on something that's still gliding stops it, and doesn't press what's under it.
@@ -219,11 +238,21 @@ priv fn Ui.finger_move(mut u: Ui, x: f32, y: f32, t: f64) {
             let s: Spot = u.spots[i]
             if !inside(s, u.f.sx, u.f.sy) { continue }
             if s.kind == ZOOM { u.f.pan = true; break }
+            if side && s.kind == SWIPE { u.f.drag = s.id; u.f.side = true; u.f.swipe = s.id; u.f.slide = 0.0; u.f.far = false; break }
             if side && s.kind == SIDE || !side && (s.kind == ROLL || s.kind == SHEET) { u.f.drag = s.id; u.f.side = side; break }
         }
         return
     }
     if u.f.drag == 0 { return }
+    if u.f.drag == u.f.swipe {
+        let off: f32 = x - u.f.sx
+        let d: f32 = std.num.max(0.0, std.f32.abs(off) - SLOP)
+        let to: f32 = if d < SWIPE_FAR { d } else { SWIPE_FAR + (d - SWIPE_FAR) * 0.2 }
+        u.f.slide = if off < 0.0 { -to } else { to }
+        if d >= SWIPE_FAR && !u.f.far { u.buzz = 1 }
+        u.f.far = d >= SWIPE_FAR
+        return
+    }
     for i in 0..u.rolls.len() {
         if u.rolls[i].id != u.f.drag { continue }
         let r: Roll = u.rolls[i]
@@ -263,6 +292,7 @@ priv fn Ui.finger_up(mut u: Ui, x: f32, y: f32, t: f64) {
     }
     u.f.hot = 0
     if u.f.drag == 0 { return }
+    if u.f.drag == u.f.swipe { if u.f.far { u.f.swiped = u.f.swipe }; u.f.drag = 0; return }
     // The speed over the last moments.
     let v: f32 = 0.0
     for m in u.f.marks {
@@ -298,6 +328,10 @@ pub fn Ui.step(mut u: Ui) {
     if u.f.was != 0 {
         u.f.fade *= std.f32.exp(-9.0 * u.dt)
         if u.f.fade < 0.02 { u.f.was = 0 } else { u.moving = true }
+    }
+    if u.f.swipe != 0 && u.f.drag != u.f.swipe {
+        u.f.slide *= std.f32.exp(-15.0 * u.dt)
+        if std.f32.abs(u.f.slide) < 0.5 { u.f.slide = 0.0; u.f.swipe = 0 } else { u.moving = true }
     }
     for i in 0..u.rolls.len() {
         let r: Roll = u.rolls[i]
