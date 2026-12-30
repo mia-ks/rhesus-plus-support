@@ -113,7 +113,7 @@ pub fn Ui.new() -> Ui {
         spots: [], cut: Cut { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, cuts: [], rolls: [], eases: [], f: Finger.new(), blocks: [],
         buzz: 0, pulled: 0, again: false, shut_due: 0, acts: [], needs: [], form: Map.new<str, str>(), focus: "", seat: seat_none(), seated: false, covered: false, tall: 0.0,
         page: 0, x: 0.0, y: 0.0, wide: 0.0, y0: 0.0, from: 0.0, till: 0.0,
-        wants: [], typed_at: 0.0, talk: Talk { ticket: "", rev: 0, lines: [] }, reader: no_reader(),
+        wants: [], typed_at: 0.0, talk: Talk { path: "", rev: 0, lines: [] }, reader: no_reader(),
     }
 }
 

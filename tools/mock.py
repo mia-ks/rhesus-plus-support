@@ -222,10 +222,11 @@ def reviews():
         m = msg(t, "agent", ["Could you try it without the resource packs?", "Update to **1.4.31**, that fixes it.", "Does it also happen in a new world?"][i % 3], 190 - i * 9, "Frost")
         if i == 7: said = m
         msg(t, "contact", ["Same thing", "I'm on that version already, it still happens every time I open the menu", "yes"][i % 3], 186 - i * 9, t["contact_name"])
-    base = dict(flag_kind=None, note=None, message_id=None, message_content=None, created_by=None, created_by_name=None, verdict=None, fix_note=None, reviewed_by=None, reviewed_at=None)
+    base = dict(flag_kind=None, note=None, message_id=None, message_content=None, created_by=None, created_by_name=None, verdict=None, fix_note=None, reviewed_by=None, reviewed_at=None,
+                persona="Frost", arm="F", model="example-model-5", prompt_version="agent-v7-2026-12-22", resolution="third_party_mod", rating=1)
     REVIEWS.append({**base, "id": "r1", "ticket_id": t["id"], "source": "flag", "flag_kind": "wrong", "note": "It isn't fixed there.", "created_by": 5, "created_by_name": "Juniper", "message_id": said["id"], "message_content": said["content"], "created_at": iso(-60)})
     REVIEWS.append({**base, "id": "r2", "ticket_id": ts[8]["id"], "source": "reopen", "created_at": iso(-360)})
-    REVIEWS.append({**base, "id": "r3", "ticket_id": ts[9]["id"], "source": "sample", "created_at": iso(-900), "verdict": "wrong", "fix_note": "Ask for the log first.", "reviewed_by": 5, "reviewed_at": iso(-300)})
+    REVIEWS.append({**base, "id": "r3", "ticket_id": ts[9]["id"], "source": "sample", "created_at": iso(-900), "verdict": "wrong", "fix_note": "Macro edit: It asks for the log first.", "reviewed_by": 5, "reviewed_at": iso(-300)})
 
 
 reviews()

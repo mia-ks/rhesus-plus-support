@@ -11,14 +11,64 @@ fn Data.review(d: Data, id: str) -> Option<(u64, u64)> {
     }
     .None
 }
+/// A ticket, without it counting as read: judging a reply isn't answering the player.
+fn quiet_path(ticket: str) -> str { ticket_path(ticket, "?mark_read=false") }
 priv fn review_name(r: J) -> str { if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" } }
 priv fn review_why(r: J) -> str { "${source_word(r.o("source"))}${if r.has("flag_kind") { " as ${plain(r.o("flag_kind"))}" } else { "" }}${if r.has("created_by_name") { " by ${r.s("created_by_name")}" } else { "" }}" }
 priv fn said_in(t: J, n: i64) -> bool { for m in t.l("messages") { if m.n("id") == n { return true } }; false }
 
+/// The list that's open on the page of reviews.
+fn Ui.review_list(u: Ui) -> str {
+    let tab: str = u.get("rv.tab").to_owned()
+    let src: str = u.get("rv.src").to_owned()
+    "/reviews${query(["status", if tab.is_empty() { "open" } else { move tab }, "source", move src])}"
+}
+/// The same in few words, for a row of the list.
+fn review_by(r: J) -> str { let s: str = ""; for k in ["persona", "model"] { if r.has(k) { if !s.is_empty() { s.push(" · ") }; s.push(r.s(k)) } }; s }
+/// Who answered, with what, how it was solved and what the player thought of it.
+fn review_about(r: J) -> str {
+    let out: Vec<str> = []
+    if r.has("persona") { out.push(r.o("persona")) }
+    if r.has("arm") { out.push("Arm ${r.s("arm")}") }
+    if r.has("model") { out.push(r.o("model")) }
+    if r.has("prompt_version") { out.push("prompt ${r.s("prompt_version")}") }
+    if r.has("resolution") { out.push("resolved: ${resolution_label(r.o("resolution"))}") }
+    if r.has("rating") { out.push(if r.n("rating") > 0 { "player said thumbs up" } else { "player said thumbs down" }) }
+    let s: str = ""
+    for x in out { if !s.is_empty() { s.push(" · ") }; s.push(x) }
+    s
+}
+
+priv const FIXES: [str; 4] = ["Macro edit", "KB article", "Rule", "Prompt change"]
+/// The dashboard keeps what fixed it and the words about it in one note: "Macro edit: what changed".
+fn fix_kind(note: str) -> str { for k in FIXES { if note == k || note.starts_with("$k: ") { return k.clone() } }; "" }
+fn fix_words(note: str) -> str { let k: str = fix_kind(note); if k.is_empty() { note.clone() } else if note == k { "" } else { note[k.len() + 2..].clone() } }
+fn fix_note(kind: str, words: str) -> str { if kind.is_empty() { words.clone() } else if words.is_empty() { kind.clone() } else { "$kind: $words" } }
+
+/// The review after this one in the open list that nobody judged yet, as `ticket/review`. Starts over at the end.
+priv fn Ui.next_review(mut u: Ui, d: Data, id: str) -> str {
+    let first: str = u.review_list()
+    let pages: Vec<str> = u.paged(d, first)
+    let before: str = ""
+    let after: str = ""
+    let seen: bool = false
+    let left: u64 = 0
+    for p in pages {
+        for r in d.doc(p).items() {
+            if r.s("id") == id { seen = true; continue }
+            if r.has("verdict") || r.s("ticket_id").is_empty() { continue }
+            if seen { left += 1; if after.is_empty() { after = "${r.s("ticket_id")}/${r.s("id")}" } }
+            else if before.is_empty() { before = "${r.s("ticket_id")}/${r.s("id")}" }
+        }
+    }
+    // The next page comes before the last of this one is judged.
+    let last: str = pages[pages.len() - 1].clone()
+    if seen && left < 5 && d.has(last) && d.doc(last).has("next_cursor") { u.set("more:$first", "${pages.len()}") }
+    if after.is_empty() { before } else { after }
+}
+
 /// Good, wrong and harmful side by side. Answers what's chosen.
-priv fn Ui.verdicts(mut u: Ui, id: str, r: J, back: u32) -> str needs { Canvas } {
-    u.fill("rv.v", id, r.o("verdict"))
-    u.fill("rv.fix", id, r.o("fix_note"))
+priv fn Ui.verdicts(mut u: Ui, back: u32) -> str needs { Canvas } {
     let l: Look = u.look
     let v: str = u.get("rv.v").to_owned()
     let words: [str; 3] = ["Good", "Wrong", "Harmful"]
@@ -47,16 +97,44 @@ priv fn Ui.verdicts(mut u: Ui, id: str, r: J, back: u32) -> str needs { Canvas }
     u.gap(h)
     move v
 }
+/// Puts what the backend has into the fields.
+priv fn Ui.fill_verdict(mut u: Ui, id: str, r: J) {
+    u.fill("rv.v", id, r.o("verdict"))
+    u.fill("rv.kind", id, fix_kind(r.o("fix_note")))
+    u.fill("rv.fix", id, fix_words(r.o("fix_note")))
+}
+/// What was done about a bad one. `FIX_TALL` without the field's own height.
+priv const FIX_TALL: f32 = 58.0
+priv fn Ui.fixes(mut u: Ui) needs { Canvas } {
+    u.gap(8.0)
+    let kind: str = u.get("rv.kind").to_owned()
+    if u.chips("rv.kind", ["", "Macro edit", "KB article", "Rule", "Prompt change"], ["Not fixed yet", "Macro edit", "KB article", "Rule", "Prompt change"], kind) is .Some(x) { u.set("rv.kind", x) }
+    u.gap(8.0)
+    u.field("rv.fix", "What changed (optional)", "", 1)
+}
+/// "Skip" and "Save and next" at `y`. Without another one to go to they're "Cancel" and "Save".
+priv fn Ui.review_foot(mut u: Ui, d: Data, id: str, r: J, next: str, y: f32, page: bool) needs { Canvas } {
+    let more: bool = !next.is_empty()
+    let w: f32 = (u.wide - 8.0) / 3.0
+    if u.button(key("rv.skip"), if more { "Skip" } else { "Cancel" }, .None, u.x, y, w, 50.0, GREY, false) {
+        u.acts.push(if page { .Back } else { .Shut })
+        if more { if page { u.go("review", next) } else { let (_, x) = halves(next); u.sheet("review", x) } }
+    }
+    let ready: bool = u.judged(r)
+    if u.button(key("rv.save"), if more { "Save and next" } else { "Save" }, .None, u.x + w + 8.0, y, w * 2.0, 50.0, if ready { FILLED } else { OFF }, d.sent("rv:$id")) { u.save_verdict(id, r, "next review $next") }
+}
 priv fn bad_verdict(v: str) -> bool { v == "wrong" || v == "harmful" }
 /// Whether there's something to save.
 priv fn Ui.judged(u: Ui, r: J) -> bool {
     let v: view str = u.get("rv.v")
-    !v.is_empty() && (v != r.s("verdict") || bad_verdict(v) && u.typed("rv.fix") != r.s("fix_note").trim())
+    !v.is_empty() && (v != r.s("verdict") || bad_verdict(v) && fix_note(u.get("rv.kind").to_owned(), u.typed("rv.fix")) != r.s("fix_note").trim())
 }
-priv fn Ui.save_verdict(mut u: Ui, id: str, then: str) {
+priv fn Ui.save_verdict(mut u: Ui, id: str, r: J, then: str) {
     let v: str = u.get("rv.v").to_owned()
-    let f: str = u.typed("rv.fix")
-    u.ask("rv:$id", "PUT", "/reviews/$id", obj(["verdict", quote(v), "fix_note", if f.is_empty() || v == "good" { "null" } else { quote(f) }]), "Saved", then, "/reviews")
+    // There's no field for it with a good one, so what's there already stays.
+    let f: str = if v == "good" { r.o("fix_note") } else { fix_note(u.get("rv.kind").to_owned(), u.typed("rv.fix")) }
+    // The next one showing up says it as well, and a notice would cover what's known about it.
+    u.ask("rv:$id", "PUT", "/reviews/$id", obj(["verdict", quote(v), "fix_note", if f.is_empty() { "null" } else { quote(f) }]), if then.ends_with(" ") { "Saved" } else { "" }, then, "/reviews")
 }
 
 /// Starts a conversation at the message it's about, or at its end, and keeps it there until somebody scrolls:
@@ -77,11 +155,14 @@ pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
     let r: view J = d.docs[doc].v.items()[item]
     let ticket: str = r.o("ticket_id")
     let mark: i64 = r.n("message_id")
-    let path: str = ticket_path(ticket, "")
+    u.fill_verdict(id, r)
+    let path: str = quiet_path(ticket)
     u.need(path, 40.0)
     u.need("/projects", 600.0)
     let full: bool = d.has(path)
     u.sheet_title(review_name(r), "#${r.n("number")} · ${review_why(r)} · ${ago(iso(r.o("created_at")), u.now)}")
+    let about: str = review_about(r)
+    if !about.is_empty() { u.para(about, 13.0, REG, LEFT, l.ink); u.gap(10.0) }
     if r.has("note") { let _ = u.banner(key("rv.note"), "", r.o("note"), I_FLAG, NOTE, "", false); u.gap(8.0) }
     // The reply itself, when the conversation doesn't have it.
     if r.has("message_content") && (!full && !d.bad(path).is_empty() || full && !said_in(d.doc(path), mark)) {
@@ -94,16 +175,18 @@ pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
     }
     if !full && !d.bad(path).is_empty() { u.failed(d, path) } else { u.preview(d, id, ticket, full, mark) }
     u.gap(12.0)
-    let v: str = u.verdicts(id, r, l.high)
-    if bad_verdict(v) { u.gap(8.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
-    if u.finish("Save", FILLED, u.judged(r), d.sent("rv:$id")) { u.save_verdict(id, "shut") }
+    if bad_verdict(u.verdicts(l.high)) { u.fixes() }
+    u.gap(12.0)
+    let y: f32 = u.foot(key("rv.foot"))
+    u.review_foot(d, id, r, u.next_review(d, id), y, false)
+    u.gap(54.0)
 }
 
 /// The conversation in a box that scrolls by itself. A tap anywhere shows it over the whole screen.
 priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i64) needs { Canvas } {
     let l: Look = u.look
     // With the keyboard up there's little room.
-    let h: f32 = u.ease(key("rv.tall"), if u.ime > 0.0 { 130.0 } else { std.num.max(180.0, u.h * 0.42) }, 18.0)
+    let h: f32 = u.ease(key("rv.tall"), if u.ime > 0.0 { 130.0 } else { std.num.max(180.0, u.h * (if bad_verdict(u.get("rv.v").to_owned()) { 0.32 } else { 0.42 })) }, 18.0)
     let (x, y, w) = (u.x, u.y, u.wide)
     let (page, from, till, y0) = (u.page, u.from, u.till, u.y0)
     Canvas.rect(x, y, w, h, 22.0, l.bg)
@@ -117,7 +200,8 @@ priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i
         let fresh: bool = u.rolls[i].total == 0.0
         u.y = u.roll(roll, ROLL, x, u.from, w, h - 8.0)
         u.y0 = u.y
-        let at: f32 = u.talk(d, d.doc(ticket_path(ticket, "")), ticket, roll, false, true, mark)
+        let path: str = quiet_path(ticket)
+        let at: f32 = u.talk(d, d.doc(path), ticket, path, roll, false, true, mark)
         u.y += 6.0
         u.unroll(roll, u.y - u.y0)
         u.settle_at(roll, fresh, at)
@@ -159,18 +243,22 @@ pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         return
     }
     let r: view J = d.docs[doc].v.items()[item]
-    let path: str = ticket_path(ticket, "")
+    let path: str = quiet_path(ticket)
     u.need(path, 40.0)
     u.need("/projects", 600.0)
     // Kept for as long as it's looked at here.
     u.need(d.docs[doc].path.clone(), 600.0)
     let full: bool = d.has(path)
-    let t: view J = d.doc(path)
     let i: u64 = u.roll_of(p.key)
     let fresh: bool = u.rolls[i].total == 0.0
     let write: str = "rv.write:$id"
     if fresh { u.set(write, "") }
     let writing: bool = full && u.on(write)
+    // Whoever writes has read it.
+    let own: str = ticket_path(ticket, "")
+    if writing { u.need(own, 40.0) }
+    let from: str = if writing && d.has(own) { move own } else { path.clone() }
+    let t: view J = d.doc(from)
     u.bar(review_name(r), "#${r.n("number")} · ${review_why(r)}", if writing { 132.0 } else { 88.0 })
     if full {
         let y: f32 = u.top + 30.0
@@ -179,16 +267,16 @@ pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if writing { if u.knob(key("t.more"), I_ELLIPSIS_VERTICAL, u.w - 120.0, y, 20.0, 21.0, 0, l.ink) { u.sheet("actions", ticket) } }
     }
     u.column()
+    let about: str = review_about(r)
+    if !about.is_empty() { u.y = u.from; u.para(about, 12.5, REG, LEFT, l.dim); u.from = u.y + 8.0 }
     let low: f32 = u.till
-    u.fill("rv.v", id, r.o("verdict"))
-    u.fill("rv.fix", id, r.o("fix_note"))
+    u.fill_verdict(id, r)
     let v: str = u.get("rv.v").to_owned()
-    let ready: bool = u.judged(r) || d.sent("rv:$id")
-    let tall: f32 = if writing { u.say_height(d, t, ticket) } else { 74.0 + (if bad_verdict(v) { u.field_height("rv.fix", true, 0) + 8.0 } else { 0.0 }) + (if ready { 58.0 } else { 0.0 }) }
+    let tall: f32 = if writing { u.say_height(d, t, ticket) } else { 132.0 + (if bad_verdict(v) { u.field_height("rv.fix", true, 1) + FIX_TALL } else { 0.0 }) }
     u.till = low - tall
     if full {
         u.begin(p.key)
-        let at: f32 = u.talk(d, t, ticket, p.key, false, !writing, r.n("message_id"))
+        let at: f32 = u.talk(d, t, ticket, from, p.key, false, !writing, r.n("message_id"))
         u.end()
         u.settle_at(p.key, fresh, at)
     } else if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
@@ -200,7 +288,21 @@ pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.spot(key("rv.panel"), TAP, 0.0, y, u.w, u.h - y)
     Canvas.corners(0.0, y, u.w, u.h - y, 24.0, 24.0, 0.0, 0.0, l.low)
     u.y = y + 12.0
-    let _ = u.verdicts(id, r, l.high)
-    if bad_verdict(v) { u.gap(8.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
-    if ready { u.gap(8.0); if u.button(key("rv.save"), "Save", .None, u.x, u.y, u.wide, 50.0, FILLED, d.sent("rv:$id")) { u.save_verdict(id, "back") } }
+    let _ = u.verdicts(l.high)
+    if bad_verdict(v) { u.fixes() }
+    u.gap(8.0)
+    let y1: f32 = u.y
+    u.review_foot(d, id, r, u.next_review(d, id), y1, true)
+}
+
+test "what a review says" {
+    let r: J = parsed("{\"persona\":\"Frost\",\"arm\":\"F\",\"model\":\"m-1\",\"prompt_version\":\"agent-v7\",\"resolution\":\"third_party_mod\",\"rating\":1}")
+    assert review_about(r) == "Frost · Arm F · m-1 · prompt agent-v7 · resolved: Third-party mod · player said thumbs up"
+    assert review_about(parsed("{\"persona\":null,\"rating\":-1}")) == "player said thumbs down"
+    assert fix_kind("Macro edit: quotes the article") == "Macro edit"
+    assert fix_words("Macro edit: quotes the article") == "quotes the article"
+    assert fix_kind("Rule") == "Rule"
+    assert fix_words("Rule").is_empty()
+    assert fix_kind("Rules are fine").is_empty()
+    for n in ["", "Rule", "Macro edit: a: b", "just words"] { assert fix_note(fix_kind(n), fix_words(n)) == n }
 }

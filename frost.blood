@@ -19,7 +19,7 @@ pub fn page_reviews(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if u.chips("rv.src", ["", "flag", "thumbs_down", "reopen", "sample", "canary"], ["Everything", "Flagged", "Thumbs down", "Reopened", "Samples", "Canary"], src) is .Some(x) { u.set("rv.src", x) }
     u.from = u.y + 8.0
     u.begin(p.key)
-    let path: str = "/reviews${query(["status", tab.clone(), if src.is_empty() { "" } else { "source" }, src.clone()])}"
+    let path: str = u.review_list()
     if u.waits(d, path, 60.0, 6, 78.0) {
         let pages: Vec<str> = u.paged(d, path)
         let n: u64 = 0
@@ -27,7 +27,7 @@ pub fn page_reviews(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         let i: u64 = 0
         for q in pages {
             for r in d.doc(q).items() {
-                let said: str = plain_text(if r.has("note") { r.o("note") } else if r.has("message_content") { r.o("message_content") } else { r.o("subject") })
+                let said: str = if r.has("note") { plain_text(r.o("note")) } else { review_by(r) }
                 let state: str = if r.has("verdict") { capital(r.o("verdict")) } else { source_word(r.o("source")) }
                 if u.row(key_s("rv", r.o("id")), Row { title: if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" }, sub: "$state · #${r.n("number")} · ${ago(iso(r.o("created_at")), u.now)}${if said.is_empty() { "" } else { "\n$said" }}", icon: .Some(match r.o("source") { "flag" => I_FLAG, "thumbs_down" => I_THUMBS_DOWN, "reopen" => I_ROTATE_CCW, _ => I_BADGE_CHECK }), tone: if r.has("verdict") { verdict_tone(r.o("verdict")) } else if r.s("source") == "flag" || r.s("source") == "thumbs_down" { NOTE } else { INFO } }, i, n) { u.sheet("review", r.o("id")) }
                 i += 1

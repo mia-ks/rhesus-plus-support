@@ -6,7 +6,7 @@ pub const DID: u8 = 1
 
 /// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
 pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
-pub struct Talk { ticket: str, rev: u64, lines: Vec<Line> }
+pub struct Talk { path: str, rev: u64, lines: Vec<Line> }
 
 priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
 
@@ -119,20 +119,20 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         return
     }
     u.begin(p.key)
-    let _ = u.talk(d, t, id, p.key, picking, false, 0)
+    let _ = u.talk(d, t, id, path, p.key, picking, false, 0)
     u.end()
     if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
 }
 
 /// The conversation itself, wherever it's shown. `plain`: only to be read, without anything to decide.
-/// `mark` is the message it's about, or 0. Answers how far down that one starts, or -1.
-pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, page: u64, picking: bool, plain: bool, mark: i64) -> f32 needs { Canvas } {
+/// `path` is where `t` came from. `mark` is the message it's about, or 0. Answers how far down that one starts, or -1.
+pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool, plain: bool, mark: i64) -> f32 needs { Canvas } {
     let l: Look = u.look
     let top: f32 = u.y
     let at: f32 = -1.0
     let rev: u64 = 0
-    for q in [ticket_path(id, ""), "/projects", "/staff"] { if d.find(q) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
-    if u.talk.ticket != id || u.talk.rev != rev { u.talk = Talk { ticket: id.clone(), rev, lines: talk_of(d, t, u.now) } }
+    for q in [path.clone(), "/projects", "/staff"] { if d.find(q) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
+    if u.talk.path != path || u.talk.rev != rev { u.talk = Talk { path: path.clone(), rev, lines: talk_of(d, t, u.now) } }
     let lines: Vec<Line> = std.mem.take(mut u.talk.lines)
     let from: u64 = 0
     let all: str = "all:$id"

@@ -435,7 +435,11 @@ test "judging a reply" {
         assert a.ui.get("rv.v") == "wrong"
         // The message box is only there once it's asked for.
         assert !t_press(mut a, mut r, key("sy.more"))
+        // Looking at it here doesn't mark the ticket as read. Writing does.
+        assert a.d.has(quiet_path(ticket))
+        assert !a.d.has(ticket_path(ticket, ""))
         assert t_press(mut a, mut r, key("rv.write"))
+        assert a.d.has(ticket_path(ticket, ""))
         assert !t_press(mut a, mut r, key("rv.save"))
         a.focus("say:$ticket")
         t_step(mut a, mut r, 0.1)
@@ -448,7 +452,20 @@ test "judging a reply" {
         t_step(mut a, mut r, 0.1)
         assert t_press(mut a, mut r, key("rv.write"))
         let n: u64 = a.pages.len()
-        for i in 0..20 { if a.pages.len() == n { let _ = t_press(mut a, mut r, key("rv.save")) } }
+        let now: str = a.pages[n - 1].id.clone()
+        for i in 0..20 { if a.pages[n - 1].id == now { let _ = t_press(mut a, mut r, key("rv.save")) } }
+        // Saved, and on to the next one, with nothing chosen yet.
+        assert a.pages[n - 1].id == "${t_reviewed(mut r, "r2")}/r2"
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        assert a.ui.get("rv.v").is_empty()
+        a.back()
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
         assert a.pages[a.pages.len() - 1].name == "reviews"
+        a.sheet("review", "r1")
+        for i in 0..12 { t_step(mut a, mut r, 0.1) }
+        assert t_press(mut a, mut r, key("rv.skip"))
+        for i in 0..8 { t_step(mut a, mut r, 0.1) }
+        assert a.sheets.len() == 1
+        assert a.sheets[0].id == "r2"
     }
 }

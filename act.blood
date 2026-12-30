@@ -74,6 +74,14 @@ pub fn App.after(mut a: App, k: Ask, ok: bool, status: i64, v: J) {
     }
     let at: str = ""
     if k.path.starts_with("/tickets/") { let (x, _) = halves(k.path[9..].clone()); at = move x }
+    if k.then.starts_with("next review ") {
+        let to: str = k.then[12..].clone()
+        let (_, id) = halves(to)
+        a.shut_all()
+        if a.pages[a.pages.len() - 1].name == "review" { a.pop(); if !id.is_empty() { a.go("review", to) } }
+        else if !id.is_empty() { a.sheet("review", id) }
+        return
+    }
     match k.then {
         "" | "claimed" => {},
         "back" => { a.shut_all(); a.pop() },
