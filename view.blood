@@ -154,10 +154,25 @@ pub fn build_state(b: J) -> str {
 
 // ── reading a file ──────────────────────────────────────────────────────────────────────────
 
-/// A file cut into rows as wide as the screen. `rows`: from, to, and the line's number if it starts one.
+/// A file wrapped to the width of the screen. `rows`: from, to, and the line's number if it starts one.
 pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64, mark: u64 }
 pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0, mark: 0 } }
 
+/// Where to break a row that could go from `a` to `b`: after a space, or inside a path or a class name if that
+/// would leave half the row empty.
+priv fn row_end(s: str, a: u64, b: u64, first: bool) -> u64 {
+    let from: u64 = a
+    // Not in what a line is indented by.
+    if first { while from < b && (s.byte(from) == 32 || s.byte(from) == 9) { from += 1 } }
+    let c: u8 = s.byte(b)
+    if c == 32 || c == 9 { return b }
+    let (space, part): (u64, u64) = (0, 0)
+    for i in from..b {
+        match s.byte(i) { 32 | 9 => space = i + 1, 46 | 47 | 92 | 44 | 59 | 58 | 61 | 40 | 41 | 45 | 95 | 36 => part = i + 1, _ => {} }
+    }
+    let half: u64 = a + (b - a) / 2
+    if space > half { space } else if part > half { part } else if space > from { space } else { b }
+}
 pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
     let out: Vec<(u64, u64, u64)> = []
     let from: u64 = 0
@@ -173,10 +188,12 @@ pub fn cut_rows(s: str, cols: u64) -> Vec<(u64, u64, u64)> {
             // A tab is drawn four wide.
             let room: u64 = cols
             for j in a..std.num.min(to, a + cols) { if s.byte(j) == 9 && room > 12 { room -= 3 } }
-            let b: u64 = if to - a <= room { to } else { s.floor_char_boundary(a + room) }
+            let b: u64 = if to - a <= room { to } else { row_end(s, a, s.floor_char_boundary(a + room), first) }
             out.push((a, b, if first { line } else { 0 }))
             first = false
             a = b
+            // The spaces it broke at don't start the next one.
+            while a < to && (s.byte(a) == 32 || s.byte(a) == 9) { a += 1 }
         }
         line += 1
         i += 1
@@ -413,4 +430,24 @@ test "files in rows" {
     assert r[1].0 == 4 && r[1].1 == 6 && r[1].2 == 0
     assert r[2].0 == r[2].1 && r[2].2 == 2
     assert r[3].0 == 9 && r[3].1 == 11 && r[3].2 == 3
+}
+fn t_row(s: str, r: (u64, u64, u64)) -> str { s[r.0..r.1].clone() }
+test "rows break between words" {
+    let words: str = "the game closed when I opened it"
+    let r: Vec<(u64, u64, u64)> = cut_rows(words, 12)
+    assert r.len() == 3
+    assert t_row(words, r[0]) == "the game "
+    assert t_row(words, r[1]) == "closed when "
+    assert t_row(words, r[2]) == "I opened it"
+    let trace: str = "    at net.fabricmc.loader.impl.Knot.launch(Knot.java:74)"
+    let t: Vec<(u64, u64, u64)> = cut_rows(trace, 30)
+    assert t_row(trace, t[0]) == "    at net.fabricmc.loader."
+    // Nothing gets lost, whatever the width, but spaces at the breaks.
+    for s in [words, trace, "ééééééééééé", "a          b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "\t\tat x.y"] {
+        for w in 4..40u64 {
+            let all: str = ""
+            for x in cut_rows(s, w) { assert x.1 > x.0; all.push(t_row(s, x)) }
+            assert all.replace(" ", "").replace("\t", "") == s.replace(" ", "").replace("\t", "")
+        }
+    }
 }

@@ -126,7 +126,7 @@ pub fn page_status(mut u: Ui, d: Data, p: Page) needs { Canvas } {
 pub fn page_notify(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.bar("Notifications", "", 0.0)
     u.begin(p.key)
-    u.para("What support pushes to the browsers you turned it on in. This app shows changes live while it's open, but Android lets it receive nothing while it's closed.", 13.0, REG, LEFT, u.look.dim)
+    u.para("What support pushes to the browsers you turned it on in. This app shows changes live while it's open, but Android lets it receive nothing while it's closed. The dot on Feed follows these too.", 13.0, REG, LEFT, u.look.dim)
     u.gap(10.0)
     if u.waits(d, "/me/status", 60.0, 8, 54.0) {
         let all: view J = d.doc("/me/status").sub("notify")

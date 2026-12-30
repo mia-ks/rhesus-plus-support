@@ -74,6 +74,8 @@ pub fn Data.allowed(d: Data) -> bool { d.views() || d.can(P_DEV) || d.can(P_ISSU
 pub fn Data.name(d: Data) -> view str { d.me.s("username") }
 pub fn Data.is_me(d: Data, id: i64, name: str) -> bool { if id != 0 && d.user != 0 { return id == d.user }; !name.is_empty() && ascii_same(name, d.name()) }
 
+pub fn new_doc(path: str, seen: u64) -> Doc { Doc { path: path.clone(), v: json_nil(), at: 0.0, busy: 0, stale: true, status: 0, bad: "", tries: 0, next: 0.0, seen, rev: 0 } }
+
 pub fn Data.find(d: Data, path: str) -> Option<u64> { for i in 0..d.docs.len() { if d.docs[i].path == path { return .Some(i) } }; .None }
 /// The last good answer for an address.
 pub fn Data.doc(d: Data, path: str) -> view J { if d.find(path) is .Some(i) { return d.docs[i].v }; d.none }
@@ -91,6 +93,19 @@ pub fn Data.spoil(mut d: Data, start: str) { for i in 0..d.docs.len() { if d.doc
 pub fn J.items(v: J) -> view Vec<J> { if v.kind == LIST { return v.kids }; v.l("items") }
 
 pub fn ticket_path(id: str, part: str) -> str { "/tickets/$id$part" }
+priv const QUIET: str = "?mark_read=false"
+/// The same ticket, without the backend taking it as read.
+pub fn quiet_path(ticket: str) -> str { ticket_path(ticket, QUIET) }
+/// The path to a ticket's own page, if this is the quiet one to it.
+pub fn loud_path(path: str) -> str { if path.starts_with("/tickets/") && path.ends_with(QUIET) { path[..path.len() - QUIET.len()].clone() } else { "" } }
+
+/// Whether the player wrote something in a ticket of a list that wasn't read yet. The list may be older than
+/// the ticket: opening it is reading it.
+pub fn Data.unread(d: Data, t: J) -> bool {
+    if !t.b("unread") { return false }
+    let own: view J = d.doc(ticket_path(t.o("id"), ""))
+    !(own.at("unread").is_some() && !own.b("unread") && iso(own.o("last_activity_at")) >= iso(t.o("last_activity_at")))
+}
 pub fn full(path: str) -> str { if path.starts_with("/v1/") || path.starts_with("http") { path.clone() } else { "/v1/admin/support$path" } }
 
 /// `?a=b&c=d` of the pairs that say something.

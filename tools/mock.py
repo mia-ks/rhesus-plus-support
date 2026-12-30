@@ -471,6 +471,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/tickets": return self.list(q)
         if x := re.fullmatch(r"/tickets/([^/]+)(/.*)?", p):
             t = tickets.get(x[1])
+            if t and get and not x[2] and q.get("mark_read") != "false": t["unread"] = False
             return self.ticket(m, t, x[2] or "", b, raw) if t else self.fail(404, "not_found")
         if x := re.fullmatch(r"/attachments/([^/]+)/content", p):
             f = files.get(x[1])
@@ -618,7 +619,7 @@ class H(BaseHTTPRequestHandler):
                 if "ping" in b["content"]:
                     def later():
                         time.sleep(2)
-                        with lock: msg(t, "contact", "pong, that worked!", 0, t["contact_name"]); t["status"] = "open"
+                        with lock: msg(t, "contact", "pong, that worked!", 0, t["contact_name"]); t.update(status="open", unread=True, last_activity_at=iso())
                         tell("message", ticket_id=t["id"])
                     threading.Thread(target=later, daemon=True).start()
             tell("message", ticket_id=t["id"])

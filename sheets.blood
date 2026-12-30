@@ -41,7 +41,7 @@ priv fn Ui.about(mut u: Ui, d: Data, id: str) -> bool needs { Canvas } {
 pub fn sheet_quick(mut u: Ui, d: Data, id: str) needs { Canvas } {
     let t: view J = d.ticket(id)
     u.sheet_title("#${t.n("number")}", title_of(t))
-    u.need(ticket_path(id, ""), 40.0)
+    u.peek(d, id, 40.0)
     let rows: Vec<(str, Row)> = []
     let manage: bool = d.can(P_MANAGE)
     if manage && t.s("ownership") == "up_for_grabs" { rows.push(("claim", act_row("Claim", "", I_HAND, INFO))) }

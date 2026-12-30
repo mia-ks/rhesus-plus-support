@@ -449,9 +449,9 @@ test "judging a reply" {
         assert !t_press(mut a, mut r, key("sy.more"))
         // Looking at it here doesn't mark the ticket as read. Writing does.
         assert a.d.has(quiet_path(ticket))
-        assert !a.d.has(ticket_path(ticket, ""))
+        assert a.d.docs[a.d.find(ticket_path(ticket, "")) ?? 0].stale
         assert t_press(mut a, mut r, key("rv.write"))
-        assert a.d.has(ticket_path(ticket, ""))
+        assert !a.d.docs[a.d.find(ticket_path(ticket, "")) ?? 0].stale
         assert !t_press(mut a, mut r, key("rv.save"))
         a.focus("say:$ticket")
         t_step(mut a, mut r, 0.1)
@@ -620,5 +620,154 @@ test "swiping a message" {
         }
         assert said == 1
         assert noted == 1
+    }
+}
+
+test "a ticket is read once it's opened" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        a.go_tab("tickets")
+        for i in 0..12 { t_step(mut a, mut r, 0.1) }
+        // One on the screen, answered like any other.
+        let id: str = ""
+        let (_, list) = r.answer("/tickets")
+        for t in parsed(list).items() { for s in a.ui.spots { if id.is_empty() && s.id == key_s("ticket", t.o("id")) && s.y < 780.0 { id = t.o("id") } } }
+        r.all.set("/tickets/$id", json_say("{\"id\":\"$id\",\"number\":1,\"unread\":true,\"messages\":[]}"))
+        assert !id.is_empty()
+        let own: str = ticket_path(id, "")
+        let there: bool = false
+        for s in a.ui.spots { if s.id == key_s("ticket", id) { there = true
+            // A finger that only scrolls: loaded, not read.
+            let (x, y): (f64, f64) = ((s.x + 60.0).to_f64(), (s.y + 20.0).to_f64())
+            a.touch(0, x, y, a.mono())
+            t_step(mut a, mut r, 0.02)
+            for i in 1..6 { a.touch(1, x, y - 20.0 * i.to_f64(), a.mono()); t_step(mut a, mut r, 0.02) }
+            a.touch(2, x, y - 100.0, a.mono())
+            break
+        } }
+        assert there
+        assert a.d.has(quiet_path(id))
+        assert a.d.has(own)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        let i: u64 = a.d.find(own) ?? 0
+        assert a.d.docs[i].stale
+        // Opened: there at once, and asked for again so that it counts as read.
+        a.go("ticket", id)
+        a.ui.needs.clear()
+        let t: f64 = a.mono() + 0.02
+        a.clock(t, 1798642800.0 + t)
+        a.tick()
+        a.draw(t)
+        let asked: bool = false
+        for x in a.out { match x { .Http { id: _, wait_ms: _, parts } => { if parts[1].ends_with(own) { asked = true } }, _ => {} } }
+        assert asked
+    }
+}
+
+fn t_doc(mut a: App, path: str, s: str) { let i: u64 = match a.d.find(path) { .Some(i) => i, .None => { a.d.docs.push(new_doc(path, 0)); a.d.docs.len() - 1 } }; a.d.docs[i].v = parsed(s); a.d.docs[i].at = 1.0 }
+
+test "dots" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        // The one on a ticket of a list.
+        let row: J = parsed("{\"id\":\"x\",\"unread\":true,\"last_activity_at\":\"2026-12-30T10:00:00Z\"}")
+        assert a.d.unread(row)
+        t_doc(mut a, "/tickets/x", "{\"id\":\"x\",\"unread\":true,\"last_activity_at\":\"2026-12-30T10:00:00Z\"}")
+        assert a.d.unread(row)
+        t_doc(mut a, "/tickets/x", "{\"id\":\"x\",\"unread\":false,\"last_activity_at\":\"2026-12-30T10:00:00Z\"}")
+        assert !a.d.unread(row)
+        // Something newer arrived.
+        assert a.d.unread(parsed("{\"id\":\"x\",\"unread\":true,\"last_activity_at\":\"2026-12-30T10:00:01Z\"}"))
+        // Read on the website.
+        assert !a.d.unread(parsed("{\"id\":\"x\",\"unread\":false,\"last_activity_at\":\"2026-12-30T10:00:01Z\"}"))
+
+        // The one on Feed goes by the notification settings.
+        a.d.user = 4
+        let all: str = "\"new_ticket\":{\"enabled\":false,\"projects\":[]}"
+        let new_: str = "{\"kind\":\"ticket\",\"ticket\":{\"summary\":{\"id\":\"x\",\"status\":\"open\",\"project_ids\":[\"p1\"]},\"reasons\":[\"up_for_grabs\"]}}"
+        t_doc(mut a, "/feed", "{\"items\":[$new_]}")
+        assert !a.ui.feed_calls(a.d)
+        t_doc(mut a, "/me/status", "{\"notify\":{$all}}")
+        assert !a.ui.feed_calls(a.d)
+        t_doc(mut a, "/me/status", "{\"notify\":{\"new_ticket\":{\"enabled\":true,\"projects\":[]}}}")
+        assert a.ui.feed_calls(a.d)
+        t_doc(mut a, "/me/status", "{\"notify\":{\"new_ticket\":{\"enabled\":true,\"projects\":[\"p2\"]}}}")
+        assert !a.ui.feed_calls(a.d)
+        t_doc(mut a, "/me/status", "{\"notify\":{\"escalation\":true,\"alert\":false,\"overdue\":false}}")
+        t_doc(mut a, "/feed", "{\"items\":[{\"kind\":\"alert\",\"alert\":{\"kind\":\"kb_gap\"}},{\"kind\":\"ticket\",\"ticket\":{\"summary\":{\"id\":\"y\"},\"reasons\":[\"escalated\"],\"asked\":{\"id\":5}}}]}")
+        assert !a.ui.feed_calls(a.d)
+        a.d.user = 5
+        assert a.ui.feed_calls(a.d)
+        t_doc(mut a, "/me/status", "{\"notify\":{\"escalation\":false,\"alert\":true}}")
+        assert a.ui.feed_calls(a.d)
+    }
+}
+
+/// Draws a frame with everything answered but the pictures, whose numbers it collects.
+fn t_frame(mut a: App, mut r: Mock, mut held: Vec<u64>) needs { Canvas } {
+    let t: f64 = a.mono() + 0.016
+    a.clock(t, 1798642800.0 + t)
+    a.tick()
+    a.draw(t)
+    let rest: Vec<Out> = []
+    for x in move std.mem.take(mut a.out) { match move x { .Photo { id, film: _, parts: _ } => held.push(id), .Http { id, wait_ms, parts } => rest.push(.Http { id, wait_ms, parts: move parts }), _ => {} } }
+    a.out = move rest
+    t_serve(mut a, mut r)
+}
+/// The last message that can be read to its end, and where on the screen that is.
+fn t_lowest(a: App) -> (i64, f32) {
+    let out: (i64, f32) = (0, 0.0)
+    for m in a.ui.moor.marks { if a.ui.y0 + m.end <= a.ui.till { out = (m.id, a.ui.y0 + m.end) } }
+    out
+}
+fn t_where(a: App, id: i64) -> f32 { for m in a.ui.moor.marks { if m.id == id { return a.ui.y0 + m.end } }; -9999.0 }
+
+test "a conversation stays still while it loads" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = "6513270e-269e-4d37-b2a7-4de452e6b438"
+        let held: Vec<u64> = []
+        a.go("ticket", id)
+        let k: u64 = a.ui.roll_of(key_s("ticket", id))
+        // The first look is at its end already.
+        let n: u64 = 0
+        while a.ui.rolls[k].total == 0.0 && n < 40 { t_frame(mut a, mut r, mut held); n += 1 }
+        assert a.ui.rolls[k].max > 300.0
+        assert std.f32.abs(a.ui.from - a.ui.y0 - a.ui.rolls[k].max) < 1.0
+        for i in 0..60 { t_frame(mut a, mut r, mut held) }
+        assert std.f32.abs(a.ui.from - a.ui.y0 - a.ui.rolls[k].max) < 1.0
+        // At its end, further up, and near its start: pictures of every shape come in, and some don't.
+        let changed: u64 = 0
+        for part in [1.0f32, 0.6, 0.3] {
+            a.ui.rolls[k].pos = a.ui.rolls[k].max * part
+            for i in 0..3 { t_frame(mut a, mut r, mut held) }
+            for j in 0..3 {
+                if held.is_empty() { break }
+                let pic: u64 = held.pop() ?? 0
+                let (m, y): (i64, f32) = t_lowest(a)
+                assert m != 0
+                let was: f32 = a.ui.rolls[k].total
+                a.photo(pic, if j == 1 { 0 } else { pic }, if j == 0 { 1200.0 } else { 500.0 }, if j == 0 { 300.0 } else { 900.0 }, "404")
+                for i in 0..12 { t_frame(mut a, mut r, mut held); assert std.f32.abs(t_where(a, m) - y) < 1.0 }
+                if std.f32.abs(a.ui.rolls[k].total - was) > 5.0 { changed += 1 }
+            }
+        }
+        assert changed >= 3
+        // A new message still comes into view by itself when the end was.
+        a.ui.rolls[k].pos = a.ui.rolls[k].max
+        for i in 0..3 { t_frame(mut a, mut r, mut held) }
+        let i: u64 = a.d.find(ticket_path(id, "")) ?? 0
+        a.d.docs[i].v.set("agent_typing", json_flag(true))
+        a.d.docs[i].rev += 1
+        a.dirty = true
+        let was: f32 = a.ui.y0
+        t_frame(mut a, mut r, mut held)
+        assert std.f32.abs(a.ui.y0 - was) < 1.0
+        for i in 0..60 { t_frame(mut a, mut r, mut held) }
+        assert a.ui.y0 < was - 30.0
+        assert std.f32.abs(a.ui.from - a.ui.y0 - a.ui.rolls[k].max) < 1.0
     }
 }

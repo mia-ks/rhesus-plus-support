@@ -12,7 +12,6 @@ fn Data.review(d: Data, id: str) -> Option<(u64, u64)> {
     .None
 }
 /// A ticket, without it counting as read: judging a reply isn't answering the player.
-fn quiet_path(ticket: str) -> str { ticket_path(ticket, "?mark_read=false") }
 priv fn review_name(r: J) -> str { if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" } }
 priv fn review_why(r: J) -> str { "${source_word(r.o("source"))}${if r.has("flag_kind") { " as ${plain(r.o("flag_kind"))}" } else { "" }}${if r.has("created_by_name") { " by ${r.s("created_by_name")}" } else { "" }}" }
 priv fn said_in(t: J, n: i64) -> bool { for m in t.l("messages") { if m.n("id") == n { return true } }; false }

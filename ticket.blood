@@ -10,6 +10,11 @@ pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone
 @derive(Copy) pub struct Graded { mark: i64, solved: i64, back: i64 }
 pub const NO_GRADED: Graded = Graded { mark: 0, solved: 0, back: 0 }
 pub struct Talk { path: str, rev: u64, lines: Vec<Line> }
+/// A message and how far down the conversation it ends.
+@derive(Copy) pub struct Berth { id: i64, end: f32 }
+/// The conversation on page `page` since `since`: what its height came from last, and where its messages ended.
+pub struct Moor { page: u64, since: f64, from: u64, marks: Vec<Berth> }
+pub fn no_moor() -> Moor { Moor { page: 0, since: 0.0, from: 0, marks: [] } }
 
 priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
 
@@ -98,6 +103,8 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if d.views() { u.need("/staff", 600.0) }
     let full: bool = d.has(path)
     let t: view J = d.ticket(id)
+    // Along with the ticket, not after it, or they'd push the conversation up once it's there.
+    if d.can(P_MANAGE) && !t.s("status").is_empty() && !solved(t) { u.need(ticket_path(id, "/suggestions"), 300.0) }
     // The bar: number, state and owner, and the subject below.
     let y: f32 = u.top
     if u.knob(key("back"), I_ARROW_LEFT, 32.0, y + 30.0, 20.0, 22.0, 0, l.ink) { u.acts.push(.Back) }
@@ -124,11 +131,76 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
         return
     }
+    u.hold_still(d, t, id, path, p.key, picking)
     u.begin(p.key)
     let _ = u.talk(d, t, id, path, p.key, picking, false, NO_GRADED)
     u.end()
     if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
 }
+
+/// How long after it opened a conversation goes to its end at once instead of gliding there.
+priv const SETTLING: f64 = 0.4
+
+/// Before the conversation is drawn: if a picture came, or anything else that changes heights, it's measured
+/// first and scrolled by as much as the messages on the screen would have moved. They stay where they are.
+priv fn Ui.hold_still(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool) needs { Canvas } {
+    let i: u64 = u.roll_of(page)
+    if u.moor.page != page { u.moor = Moor { page, since: u.t, from: 0, marks: [] } }
+    let from: u64 = u.heights(d, id, path, picking)
+    if u.moor.from == from { return }
+    let first: bool = u.rolls[i].total == 0.0
+    let known: bool = u.moor.from != 0
+    u.moor.from = from
+    if !first && !known { return }
+    let old: Vec<Berth> = std.mem.take(mut u.moor.marks)
+    let (x, y, wide): (f32, f32, f32) = (u.x, u.y, u.wide)
+    u.column()
+    u.y = 0.0
+    u.dry = true
+    u.push_cut(0.0, 0.0, 0.0, 0.0)
+    let _ = u.talk(d, t, id, path, page, picking, false, NO_GRADED)
+    u.pop_cut()
+    u.dry = false
+    let total: f32 = u.y + 20.0
+    u.x = x
+    u.y = y
+    u.wide = wide
+    let r: Roll = u.rolls[i]
+    let end: bool = r.stick && (r.aim >= END || r.aim < 0.0 && r.max - r.pos < 2.0)
+    if first || end && u.t - u.moor.since < SETTLING {
+        r.total = total
+        r.max = std.num.max(0.0, total - r.view)
+        if r.stick { r.pos = r.max; r.aim = -1.0 }
+        u.rolls[i] = r
+        return
+    }
+    // The last message that could be read to its end, and how much further down it ends now.
+    let by: f32 = 0.0
+    let q: u64 = old.len()
+    while q > 0 {
+        q -= 1
+        if old[q].end > r.pos + r.view + 1.0 { continue }
+        let there: bool = false
+        for m in u.moor.marks { if m.id == old[q].id { by = m.end - old[q].end; there = true; break } }
+        if there { break }
+    }
+    let low: bool = r.max - r.pos < 2.0
+    r.total = std.num.max(1.0, r.total + by)
+    r.max = std.num.max(0.0, r.total - r.view)
+    r.pos = if low { r.max } else { std.num.clamp(r.pos + by, 0.0, r.max) }
+    if r.aim >= 0.0 && r.aim < END { r.aim = std.num.max(0.0, r.aim + by) }
+    u.rolls[i] = r
+}
+
+/// Changes whenever anything does that the height of the messages comes from.
+priv fn Ui.heights(u: Ui, d: Data, id: str, path: str, picking: bool) -> u64 {
+    let s: str = "${u.w - u.left - u.right}|${u.look.font}|$picking|${u.on("all:$id")}"
+    for q in [path.clone(), "/projects", "/staff"] { if d.find(q) is .Some(i) { s.push("|${d.docs[i].rev}") } }
+    let n: u64 = key(s)
+    for p in d.photos { n = mixed(n, p.id); n = mixed(n, (p.w * 4096.0 + p.h).to_u64() * 2 + (if p.bad { 1 } else { 0 })) }
+    if n == 0 { 1 } else { n }
+}
+@overflow(wrap) priv fn mixed(n: u64, x: u64) -> u64 { let m: u64 = (n ^ x) * 1099511628211; m ^ (m >> 29) }
 
 /// The conversation itself, wherever it's shown. `plain`: only to be read, without anything to decide.
 /// `path` is where `t` came from. `g.mark` is ringed. Answers how far down that one starts, or -1.
@@ -141,6 +213,7 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
     for q in [path.clone(), "/projects", "/staff"] { if d.find(q) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
     if u.talk.path != path || u.talk.rev != rev { u.talk = Talk { path: path.clone(), rev, lines: talk_of(d, t, u.now) } }
     let lines: Vec<Line> = std.mem.take(mut u.talk.lines)
+    if !plain { u.moor.marks.clear() }
     let from: u64 = 0
     let all: str = "all:$id"
     if lines.len() > 70 && !u.on(all) {
@@ -165,6 +238,7 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
             let it: bool = mark != 0 && t.l("messages")[lines[i].i].n("id") == mark
             if it { at = u.y - top }
             u.message(d, t, lines[i], picking, plain, it, id)
+            if !plain { u.moor.marks.push(Berth { id: t.l("messages")[lines[i].i].n("id"), end: u.y - top }) }
             i += 1
             continue
         }
@@ -601,6 +675,7 @@ priv fn Ui.on_its_way(mut u: Ui, s: Sending, t: J) needs { Canvas } {
     let w: f32 = if note { most } else { std.num.max(u.blocks[b].w, u.blocks[f].w) + 30.0 }
     let y: f32 = u.y
     u.y += h + 9.0
+    if !u.sees(y, h) { return }
     let x: f32 = u.x + u.wide - w
     let back: u32 = if !s.bad.is_empty() { l.bad } else if s.mode == "whisper" { l.frost } else if note { l.note } else { l.mine }
     if !s.bad.is_empty() {
@@ -624,6 +699,7 @@ priv fn Ui.frost_turn(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
     let h: f32 = 38.0 * l.font + u.blocks[b].h + 12.0
     let y: f32 = u.y
     u.y += h + 9.0
+    if !u.sees(y, h) { return }
     Canvas.rect(u.x, y, u.wide, h, 20.0, l.frost)
     u.spin(u.x + 23.0, y + 20.0, 6.5, 2.0, l.on_frost)
     let _ = u.line("${frost(t)} is writing", u.x + 38.0, y + 20.0, u.wide - 110.0, 13.5, BOLD, l.on_frost)

@@ -63,7 +63,7 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             u.y += h
             if u.sees(y, h) {
                 let me: u64 = key("h.next")
-                if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+                if u.f.hot == me && u.f.drag == 0 { u.peek(d, id, 15.0) }
                 if u.tap(me, x, y, w, h) { u.go("ticket", id) }
                 Canvas.rect(x, y, w, h, 28.0, l.pick)
                 let g: f32 = u.glow(me)
@@ -174,6 +174,35 @@ pub fn Ui.feed_order(u: Ui, d: Data) -> Vec<u64> {
     out
 }
 
+/// Whether this is something the notification settings ask to be told about.
+fn feed_rings(d: Data, f: J) -> bool {
+    let on: view J = d.doc("/me/status").sub("notify")
+    if f.s("kind") == "alert" { return match f.o("alert.kind") { "issue_alert" => on.b("issue_alert"), "admin_alert" => on.b("admin_alert"), "delivery_failed" => on.b("delivery_failed"), _ => on.b("alert") } }
+    if f.has("ticket.overdue") && on.b("overdue") { return true }
+    for r in f.l("ticket.reasons") {
+        if match r.text {
+            "up_for_grabs" | "handed_off" => f.s("ticket.summary.status") == "open" && on.b("new_ticket.enabled") && picked_project(on, f),
+            // Only the one who was asked is told.
+            "escalated" => on.b("escalation") && d.user != 0 && f.n("ticket.asked.id") == d.user,
+            "link_approval" => on.b("alert"),
+            _ => false,
+        } { return true }
+    }
+    false
+}
+/// New tickets can be limited to some projects.
+priv fn picked_project(on: J, f: J) -> bool {
+    let of: view Vec<J> = on.l("new_ticket.projects")
+    if of.is_empty() { return true }
+    for p in f.l("ticket.summary.project_ids") { for q in of { if p.text == q.text { return true } } }
+    false
+}
+/// Whether the feed has any of that, for the dot on its tab.
+pub fn Ui.feed_calls(u: Ui, d: Data) -> bool {
+    for f in d.doc("/feed").items() { if feed_rings(d, f) && !u.feed_hides(d, f) { return true } }
+    false
+}
+
 priv fn reason_text(d: Data, f: J, r: str) -> (str, u32, u8) {
     let t: str = f.o("ticket.summary.handoff_reason")
     let off: str = if t.is_empty() { "" } else { "Handed off: ${small(handoff_label(t))}" }
@@ -213,7 +242,7 @@ pub fn Ui.feed_row(mut u: Ui, d: Data, f: J, i: u64, n: u64) needs { Canvas } {
     u.y += h + (if i + 1 == n { 0.0 } else { 2.5 })
     if !u.sees(y, h) { return }
     let me: u64 = key_s("ft", id)
-    if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+    if u.f.hot == me && u.f.drag == 0 { u.peek(d, id, 15.0) }
     match u.tap_hold(me, x, y, w, h) { 1 => u.go("ticket", id), 2 => u.sheet("quick", id), _ => {} }
     let first: str = ""
     for r in f.l("ticket.reasons") { first = r.text.clone(); break }

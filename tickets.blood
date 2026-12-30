@@ -156,7 +156,7 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str
     let id: str = t.o("id")
     let me: u64 = key_s("ticket", id)
     // The finger is still down: by the time it's up, the conversation is likely there.
-    if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+    if u.f.hot == me && u.f.drag == 0 { u.peek(d, id, 15.0) }
     match u.tap_hold(me, x, y, w, h) { 1 => u.go("ticket", id), 2 => u.sheet("quick", id), _ => {} }
     u.card(x, y, w, h, i, n, l.card)
     u.shine(me, x, y, w, h, i, n)
@@ -180,7 +180,7 @@ pub fn Ui.ticket_row(mut u: Ui, d: Data, t: J, i: u64, n: u64, q: str, sort: str
         if d.sent("claim:$id") { u.spin(right - bw / 2.0 + 4.0, by + 16.0, 6.0, 2.0, l.on_pick) } else { u.mid("Claim", right - bw / 2.0 + 4.0, by + 16.0, 12.5, BOLD, MID, l.on_pick) }
     }
     let tx: f32 = left
-    if t.b("unread") { Canvas.rect(left, y + 12.0 + 8.0 * k - 3.5, 7.0, 7.0, 3.5, l.main); tx += 12.0 }
+    if d.unread(t) { Canvas.rect(left, y + 12.0 + 8.0 * k - 3.5, 7.0, 7.0, 3.5, l.main); tx += 12.0 }
     let _ = u.line(title_of(t), tx, y + 12.0 + 8.0 * k, right - aw - 10.0 - tx, 14.5, SEMI, l.ink)
     let my: f32 = y + 15.0 + 25.0 * k
     Canvas.icon(channel_icon(t.o("source")), left, my - 5.5, 11.0, l.dim)
@@ -269,7 +269,7 @@ pub fn page_live(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             u.y += h + 2.5
             if !u.sees(y, h) { continue }
             let me: u64 = key_s("lv", id)
-            if u.f.hot == me && u.f.drag == 0 { u.need(ticket_path(id, ""), 15.0) }
+            if u.f.hot == me && u.f.drag == 0 { u.peek(d, id, 15.0) }
             if u.tap(me, x, y, w, h) { u.go("ticket", id) }
             u.card(x, y, w, h, i, n, l.card)
             u.shine(me, x, y, w, h, i, n)

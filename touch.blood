@@ -97,7 +97,7 @@ pub const SWIPE_FAR: f32 = 56.0
 @overflow(wrap) pub fn key_s(s: str, t: str) -> u64 { ((key(s) * 31) ^ key(t)) | 1 }
 
 pub fn Ui.spot(mut u: Ui, id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32) {
-    if !u.live { return }
+    if !u.live || u.dry { return }
     let c: Cut = u.cut
     let x0: f32 = std.num.max(x, c.x)
     let y0: f32 = std.num.max(y, c.y)
@@ -110,12 +110,14 @@ pub fn Ui.spot(mut u: Ui, id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32) {
 /// Whether this was tapped since the last frame.
 pub fn Ui.tap(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
     u.spot(id, TAP, x, y, w, h)
+    if u.dry { return false }
     if u.f.fire == id { u.f.fire = 0; return true }
     false
 }
 /// 1 when it was tapped, 2 when it was held.
 pub fn Ui.tap_hold(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> u8 {
     u.spot(id, TAP_HOLD, x, y, w, h)
+    if u.dry { return 0 }
     if u.f.fire == id { u.f.fire = 0; return 1 }
     if u.f.held == id { u.f.held = 0; return 2 }
     0
@@ -125,6 +127,7 @@ pub fn Ui.slide(u: Ui, id: u64) -> f32 { if u.f.swipe == id { u.f.slide } else {
 /// Whether it was swiped far enough and let go since the last frame.
 pub fn Ui.swiped(mut u: Ui, id: u64, x: f32, y: f32, w: f32, h: f32) -> bool {
     u.spot(id, SWIPE, x, y, w, h)
+    if u.dry { return false }
     if u.f.swiped == id { u.f.swiped = 0; return true }
     false
 }
@@ -434,4 +437,4 @@ pub fn Ui.pop_cut(mut u: Ui) needs { Canvas } {
     if n > 0 { u.cut = u.cuts[n - 1]; u.cuts.truncate(n - 1) }
 }
 /// Whether any of this height would be seen.
-pub fn Ui.sees(u: Ui, y: f32, h: f32) -> bool { y + h > u.cut.y && y < u.cut.y + u.cut.h }
+pub fn Ui.sees(u: Ui, y: f32, h: f32) -> bool { !u.dry && y + h > u.cut.y && y < u.cut.y + u.cut.h }

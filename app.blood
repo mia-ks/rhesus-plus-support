@@ -193,7 +193,7 @@ fn App.supply(mut a: App) {
     for n in needs {
         let i: u64 = match a.d.find(n.path) {
             .Some(i) => i,
-            .None => { a.d.docs.push(Doc { path: n.path.clone(), v: json_nil(), at: 0.0, busy: 0, stale: true, status: 0, bad: "", tries: 0, next: 0.0, seen: 0, rev: 0 }); a.d.docs.len() - 1 },
+            .None => { a.d.docs.push(new_doc(n.path, 0)); a.d.docs.len() - 1 },
         }
         a.d.docs[i].seen = a.ui.frame
         let d: view Doc = a.d.docs[i]
@@ -299,7 +299,20 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
         a.d.docs[i].rev += 1
         if path == "/v1/me" { a.met() }
         else if path == "/me/status" { let n: i64 = a.d.docs[i].v.n("user_id"); if n != a.d.user { a.d.user = n; a.met() } }
-        else if path.starts_with("/tickets/") { a.settle(path) }
+        else if path.starts_with("/tickets/") {
+            a.settle(path)
+            // Loaded ahead: the page shows it at once, and loads it again to have it marked as read.
+            let own: str = loud_path(path)
+            if !own.is_empty() {
+                let v: J = a.d.docs[i].v.clone()
+                let k: u64 = match a.d.find(own) { .Some(k) => k, .None => { a.d.docs.push(new_doc(own, a.ui.frame)); a.d.docs.len() - 1 } }
+                a.d.docs[k].v = move v
+                a.d.docs[k].at = a.ui.t
+                a.d.docs[k].bad = ""
+                a.d.docs[k].rev += 1
+                a.d.docs[k].stale = a.d.docs[k].busy == 0
+            }
+        }
         return
     }
     a.d.docs[i].bad = why(status, v)
@@ -848,7 +861,10 @@ fn App.draw_nav(mut a: App) needs { Canvas } {
     let words: [str; 4] = ["Home", "Tickets", "Feed", "More"]
     let icons: [u32; 4] = [I_HOUSE, I_INBOX, I_BELL, I_LAYOUT_GRID]
     let w: f32 = a.ui.w / 4.0
-    let more: bool = !a.ui.feed_order(a.d).is_empty()
+    // What the dot on Feed goes by.
+    a.ui.need("/feed", 120.0)
+    a.ui.need("/me/status", 300.0)
+    let more: bool = a.ui.feed_calls(a.d)
     for i in 0..4u64 {
         let x: f32 = w * i.to_f32()
         let me: u64 = key_s("nav", names[i])
