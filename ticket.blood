@@ -6,6 +6,9 @@ pub const DID: u8 = 1
 
 /// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
 pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
+/// What a conversation is shown for: a message, and the events that solved and reopened the ticket. 0 where there's none.
+@derive(Copy) pub struct Graded { mark: i64, solved: i64, back: i64 }
+pub const NO_GRADED: Graded = Graded { mark: 0, solved: 0, back: 0 }
 pub struct Talk { path: str, rev: u64, lines: Vec<Line> }
 
 priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
@@ -119,15 +122,16 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         return
     }
     u.begin(p.key)
-    let _ = u.talk(d, t, id, path, p.key, picking, false, 0)
+    let _ = u.talk(d, t, id, path, p.key, picking, false, NO_GRADED)
     u.end()
     if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
 }
 
 /// The conversation itself, wherever it's shown. `plain`: only to be read, without anything to decide.
-/// `path` is where `t` came from. `mark` is the message it's about, or 0. Answers how far down that one starts, or -1.
-pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool, plain: bool, mark: i64) -> f32 needs { Canvas } {
+/// `path` is where `t` came from. `g.mark` is ringed. Answers how far down that one starts, or -1.
+pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool, plain: bool, g: Graded) -> f32 needs { Canvas } {
     let l: Look = u.look
+    let mark: i64 = g.mark
     let top: f32 = u.y
     let at: f32 = -1.0
     let rev: u64 = 0
@@ -161,8 +165,10 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
             i += 1
             continue
         }
+        let here: str = turned(t, lines[i], g)
+        if !here.is_empty() { u.turn_line(here, lines[i].at, here == SOLVED_HERE); i += 1; continue }
         let j: u64 = i
-        while j < lines.len() && lines[j].kind == DID { j += 1 }
+        while j < lines.len() && lines[j].kind == DID && turned(t, lines[j], g).is_empty() { j += 1 }
         if j - i > 1 {
             let name: str = "ev:$id:${t.l("events")[lines[i].i].n("id")}"
             let open: bool = u.on(name)
@@ -190,6 +196,30 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
     if t.b("agent_typing") { u.frost_turn(d, t, id) }
     if t.b("can_manage") && !solved(t) && !picking { u.suggested(d, t, id) }
     at
+}
+
+priv const SOLVED_HERE: str = "Solved here"
+/// What to call this event when it's one of those the conversation is shown for.
+priv fn turned(t: J, e: Line, g: Graded) -> str {
+    if e.kind != DID || g.solved == 0 && g.back == 0 { return "" }
+    let n: i64 = t.l("events")[e.i].n("id")
+    if n == 0 { "" } else if n == g.solved { SOLVED_HERE.clone() } else if n == g.back { "Reopened here" } else { "" }
+}
+/// A line across the conversation that can't be missed.
+priv fn Ui.turn_line(mut u: Ui, s: str, at: f64, good: bool) needs { Canvas } {
+    let l: Look = u.look
+    let y: f32 = u.y
+    u.y += 50.0
+    if !u.sees(y, 50.0) { return }
+    let tone: u8 = if good { GOOD } else { NOTE }
+    let word: str = "$s · ${hours(local(at))}"
+    let w: f32 = u.width(word, 13.0, BOLD) + 50.0
+    let x: f32 = u.x + (u.wide - w) / 2.0
+    let cy: f32 = y + 22.0
+    Canvas.rect(u.x, cy - 0.75, u.wide, 1.5, 0.0, faint(l.fore(tone), 0.45))
+    Canvas.rect(x, cy - 15.0, w, 30.0, 15.0, l.back(tone))
+    Canvas.icon(if good { I_CIRCLE_CHECK } else { I_ROTATE_CCW }, x + 13.0, cy - 8.0, 16.0, l.fore(tone))
+    u.mid(word, x + 36.0, cy, 13.0, BOLD, LEFT, l.fore(tone))
 }
 
 /// Grey bubbles while a conversation loads.

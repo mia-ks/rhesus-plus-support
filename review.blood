@@ -39,6 +39,41 @@ fn review_about(r: J) -> str {
     s
 }
 
+/// What a review is about. A flag names its reply. The others are about the ticket up to when Frost solved it,
+/// so that's Frost's last reply before then, and for a reopened one also where it was opened again.
+fn graded(r: J, t: J) -> Graded {
+    let g: Graded = Graded { mark: r.n("message_id"), solved: 0, back: 0 }
+    if g.mark != 0 { return g }
+    // Samples are taken in the same moment.
+    let until: f64 = iso(r.o("created_at")) + 60.0
+    let end: f64 = until
+    let es: view Vec<J> = t.l("events")
+    for i in 0..es.len() {
+        let n: i64 = es[i].n("id")
+        if !is_turn(es[i], "resolved") || es[i].s("data.reason") != "agent" || iso(es[i].o("created_at")) > until { continue }
+        if r.s("source") == "reopen" {
+            // The next time it was opened again, with nobody else solving it in between.
+            let next: i64 = 0
+            let at: f64 = 0.0
+            let ours: bool = true
+            for e in es { if e.n("id") > n && (next == 0 || e.n("id") < next) && (is_turn(e, "resolved") || is_turn(e, "open") && e.s("data.from") == "resolved") { next = e.n("id"); at = iso(e.o("created_at")); ours = is_turn(e, "open") } }
+            if next == 0 || !ours || at > until || next < g.back { continue }
+            g.solved = n
+            g.back = next
+            end = std.num.min(iso(es[i].o("created_at")) + 10.0, at)
+        } else if n > g.solved { g.solved = n; end = iso(es[i].o("created_at")) + 10.0 }
+    }
+    // The reply that goes with solving it is written a moment later.
+    let last: f64 = 0.0
+    for m in t.l("messages") {
+        if m.s("author_kind") != "agent" || m.b("internal") || m.has("deleted_at") || m.s("delivery") == "dropped" || m.s("delivery") == "held" { continue }
+        let at: f64 = iso(m.o("created_at"))
+        if at <= end && (at > last || at == last && m.n("id") > g.mark) { last = at; g.mark = m.n("id") }
+    }
+    g
+}
+priv fn is_turn(e: J, to: str) -> bool { e.s("kind") == "status" && e.s("data.to") == to }
+
 priv const FIXES: [str; 4] = ["Macro edit", "KB article", "Rule", "Prompt change"]
 /// The dashboard keeps what fixed it and the words about it in one note: "Macro edit: what changed".
 fn fix_kind(note: str) -> str { for k in FIXES { if note == k || note.starts_with("$k: ") { return k.clone() } }; "" }
@@ -173,7 +208,7 @@ pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
         u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink)
         u.gap(h + 8.0)
     }
-    if !full && !d.bad(path).is_empty() { u.failed(d, path) } else { u.preview(d, id, ticket, full, mark) }
+    if !full && !d.bad(path).is_empty() { u.failed(d, path) } else { u.preview(d, id, ticket, full, if full { graded(r, d.doc(path)) } else { NO_GRADED }) }
     u.gap(12.0)
     if bad_verdict(u.verdicts(l.high)) { u.fixes() }
     u.gap(12.0)
@@ -183,7 +218,7 @@ pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
 }
 
 /// The conversation in a box that scrolls by itself. A tap anywhere shows it over the whole screen.
-priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i64) needs { Canvas } {
+priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, g: Graded) needs { Canvas } {
     let l: Look = u.look
     // With the keyboard up there's little room.
     let h: f32 = u.ease(key("rv.tall"), if u.ime > 0.0 { 130.0 } else { std.num.max(180.0, u.h * (if bad_verdict(u.get("rv.v").to_owned()) { 0.32 } else { 0.42 })) }, 18.0)
@@ -201,7 +236,7 @@ priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i
         u.y = u.roll(roll, ROLL, x, u.from, w, h - 8.0)
         u.y0 = u.y
         let path: str = quiet_path(ticket)
-        let at: f32 = u.talk(d, d.doc(path), ticket, path, roll, false, true, mark)
+        let at: f32 = u.talk(d, d.doc(path), ticket, path, roll, false, true, g)
         u.y += 6.0
         u.unroll(roll, u.y - u.y0)
         u.settle_at(roll, fresh, at)
@@ -215,8 +250,8 @@ priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i
     // Over everything in it, so that a tap means one thing only.
     let me: u64 = key("rv.big")
     if u.tap(me, x, y, w, h) && full { u.acts.push(.Shut); u.go("review", "$ticket/$id") }
-    let g: f32 = u.glow(me)
-    if g > 0.01 { Canvas.rect(x, y, w, h, 22.0, faint(l.ink, 0.06 * g)) }
+    let glow: f32 = u.glow(me)
+    if glow > 0.01 { Canvas.rect(x, y, w, h, 22.0, faint(l.ink, 0.06 * glow)) }
     Canvas.rect(x + w - 42.0, y + 8.0, 34.0, 34.0, 17.0, l.high)
     Canvas.icon(I_MAXIMIZE_2, x + w - 33.0, y + 17.0, 16.0, l.ink)
     u.x = x
@@ -276,7 +311,7 @@ pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.till = low - tall
     if full {
         u.begin(p.key)
-        let at: f32 = u.talk(d, t, ticket, from, p.key, false, !writing, r.n("message_id"))
+        let at: f32 = u.talk(d, t, ticket, from, p.key, false, !writing, graded(r, t))
         u.end()
         u.settle_at(p.key, fresh, at)
     } else if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
@@ -295,6 +330,25 @@ pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.review_foot(d, id, r, u.next_review(d, id), y1, true)
 }
 
+test "what a review is about" {
+    let t: J = parsed("{\"events\":[{\"id\":1,\"kind\":\"status\",\"data\":{\"to\":\"open\",\"reason\":\"created\"},\"created_at\":\"2026-12-30T10:00:00Z\"},{\"id\":2,\"kind\":\"status\",\"data\":{\"from\":\"open\",\"to\":\"resolved\",\"reason\":\"agent\"},\"created_at\":\"2026-12-30T11:00:00Z\"},{\"id\":3,\"kind\":\"status\",\"data\":{\"from\":\"resolved\",\"to\":\"open\",\"reason\":\"contact_reply\"},\"created_at\":\"2026-12-30T12:00:00Z\"},{\"id\":4,\"kind\":\"status\",\"data\":{\"from\":\"open\",\"to\":\"resolved\",\"reason\":\"staff\"},\"created_at\":\"2026-12-30T13:00:00Z\"},{\"id\":5,\"kind\":\"status\",\"data\":{\"from\":\"resolved\",\"to\":\"open\",\"reason\":\"contact_reply\"},\"created_at\":\"2026-12-30T14:00:00Z\"}],\"messages\":[{\"id\":10,\"author_kind\":\"contact\",\"created_at\":\"2026-12-30T10:00:00Z\"},{\"id\":11,\"author_kind\":\"agent\",\"created_at\":\"2026-12-30T10:30:00Z\"},{\"id\":12,\"author_kind\":\"agent\",\"created_at\":\"2026-12-30T11:00:03Z\"},{\"id\":13,\"author_kind\":\"agent\",\"internal\":true,\"created_at\":\"2026-12-30T11:00:04Z\"},{\"id\":14,\"author_kind\":\"agent\",\"created_at\":\"2026-12-30T12:01:00Z\"}]}")
+    // The time Frost solved it counts, not the time staff did, nor what Frost said after it was opened again.
+    let a: Graded = graded(parsed("{\"source\":\"reopen\",\"created_at\":\"2026-12-30T15:00:00Z\"}"), t)
+    assert a.mark == 12
+    assert a.solved == 2
+    assert a.back == 3
+    let b: Graded = graded(parsed("{\"source\":\"sample\",\"created_at\":\"2026-12-30T11:00:01Z\"}"), t)
+    assert b.mark == 12
+    assert b.solved == 2
+    assert b.back == 0
+    let c: Graded = graded(parsed("{\"source\":\"flag\",\"message_id\":11,\"created_at\":\"2026-12-30T15:00:00Z\"}"), t)
+    assert c.mark == 11
+    assert c.solved == 0
+    // Nothing known about how it was solved: Frost's last reply before the review.
+    let e: Graded = graded(parsed("{\"source\":\"sample\",\"created_at\":\"2026-12-30T10:40:00Z\"}"), t)
+    assert e.mark == 11
+    assert e.solved == 0
+}
 test "what a review says" {
     let r: J = parsed("{\"persona\":\"Frost\",\"arm\":\"F\",\"model\":\"m-1\",\"prompt_version\":\"agent-v7\",\"resolution\":\"third_party_mod\",\"rating\":1}")
     assert review_about(r) == "Frost · Arm F · m-1 · prompt agent-v7 · resolved: Third-party mod · player said thumbs up"
