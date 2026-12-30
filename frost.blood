@@ -5,8 +5,8 @@ pub const MODES: [str; 4] = ["off", "shadow", "draft", "send"]
 
 // ── quality review ──────────────────────────────────────────────────────────────────────────
 
-priv fn source_word(s: str) -> str { match s { "sample" => "Sample", "flag" => "Flagged", "thumbs_down" => "Thumbs down", "reopen" => "Reopened", "canary" => "Canary", _ => capital(plain(s)) } }
-priv fn verdict_tone(s: str) -> u8 { match s { "good" => GOOD, "wrong" => NOTE, "harmful" => BAD, _ => INFO } }
+fn source_word(s: str) -> str { match s { "sample" => "Sample", "flag" => "Flagged", "thumbs_down" => "Thumbs down", "reopen" => "Reopened", "canary" => "Canary", _ => capital(plain(s)) } }
+fn verdict_tone(s: str) -> u8 { match s { "good" => GOOD, "wrong" => NOTE, "harmful" => BAD, _ => INFO } }
 
 pub fn page_reviews(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.bar("Quality review", "", 0.0)
@@ -36,42 +36,6 @@ pub fn page_reviews(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if n == 0 { u.nothing(I_BADGE_CHECK, if tab == "open" { "Nothing to review" } else { "Nothing here" }, "Flagged and sampled replies of Frost show up here.", GOOD) } else { u.show_more(d, pages) }
     }
     u.end()
-}
-
-pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
-    let l: Look = u.look
-    for q in d.docs {
-        if !q.path.starts_with("/reviews") { continue }
-        for r in q.v.items() {
-            if r.s("id") != id { continue }
-            u.sheet_title(if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" }, "${source_word(r.o("source"))}${if r.has("flag_kind") { " as ${plain(r.o("flag_kind"))}" } else { "" }}${if r.has("created_by_name") { " by ${r.s("created_by_name")}" } else { "" }} · ${ago(iso(r.o("created_at")), u.now)}")
-            if r.has("note") { let _ = u.banner(key("rv.note"), "", r.o("note"), I_FLAG, NOTE, "", false); u.gap(8.0) }
-            if r.has("message_content") {
-                let s: str = r.o("message_content")
-                let b: u64 = u.lay(key(s), s, u.wide - 32.0, 14.5, REG, true)
-                let h: f32 = u.blocks[b].h + 28.0
-                Canvas.rect(u.x, u.y, u.wide, h, 20.0, l.mine)
-                u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink)
-                u.gap(h + 8.0)
-            }
-            if u.row(key("rv.t"), Row { title: "Open ticket #${r.n("number")}", icon: .Some(I_MESSAGE_SQUARE) }, 0, 1) { u.acts.push(.Shut); u.go("ticket", r.o("ticket_id")) }
-            u.title("Was the reply right?")
-            u.fill("rv.v", id, r.o("verdict"))
-            u.fill("rv.fix", id, r.o("fix_note"))
-            let v: str = u.get("rv.v").to_owned()
-            let names: [str; 3] = ["good", "wrong", "harmful"]
-            let words: [str; 3] = ["Good", "Wrong", "Harmful"]
-            let hints: [str; 3] = ["Nothing to change.", "It misled the player or didn't help.", "It could cost them something, or it was unsafe."]
-            for i in 0..3u64 { if u.choice(key_s("rv.v", names[i]), words[i], hints[i], v == names[i], i, 3) { u.set("rv.v", names[i]) } }
-            if v == "wrong" || v == "harmful" { u.gap(10.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
-            if u.finish("Save", FILLED, !v.is_empty(), d.sent("rv:$id")) {
-                let f: str = u.typed("rv.fix")
-                u.ask("rv:$id", "PUT", "/reviews/$id", obj(["verdict", quote(v), "fix_note", if f.is_empty() || v == "good" { "null" } else { quote(f) }]), "Saved", "shut", "/reviews")
-            }
-            return
-        }
-    }
-    u.sheet_title("This one is gone", "")
 }
 
 // ── support settings ────────────────────────────────────────────────────────────────────────

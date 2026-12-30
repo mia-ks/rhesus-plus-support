@@ -213,6 +213,24 @@ def feed():
     return out
 
 
+REVIEWS = []
+def reviews():
+    """One about a single reply in the middle of a long conversation, one about a whole ticket, one that was judged already."""
+    ts = list(tickets.values())
+    t = ts[10]
+    for i in range(14):
+        m = msg(t, "agent", ["Could you try it without the resource packs?", "Update to **1.4.31**, that fixes it.", "Does it also happen in a new world?"][i % 3], 190 - i * 9, "Frost")
+        if i == 7: said = m
+        msg(t, "contact", ["Same thing", "I'm on that version already, it still happens every time I open the menu", "yes"][i % 3], 186 - i * 9, t["contact_name"])
+    base = dict(flag_kind=None, note=None, message_id=None, message_content=None, created_by=None, created_by_name=None, verdict=None, fix_note=None, reviewed_by=None, reviewed_at=None)
+    REVIEWS.append({**base, "id": "r1", "ticket_id": t["id"], "source": "flag", "flag_kind": "wrong", "note": "It isn't fixed there.", "created_by": 5, "created_by_name": "Juniper", "message_id": said["id"], "message_content": said["content"], "created_at": iso(-60)})
+    REVIEWS.append({**base, "id": "r2", "ticket_id": ts[8]["id"], "source": "reopen", "created_at": iso(-360)})
+    REVIEWS.append({**base, "id": "r3", "ticket_id": ts[9]["id"], "source": "sample", "created_at": iso(-900), "verdict": "wrong", "fix_note": "Ask for the log first.", "reviewed_by": 5, "reviewed_at": iso(-300)})
+
+
+reviews()
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -363,8 +381,13 @@ class H(BaseHTTPRequestHandler):
             if x[2] == "/ignore": c["ignored_at"] = iso() if m == "PUT" else None
             return self.send(dict(item=c, newest_tickets=list(tickets.values())[:3]))
         if p == "/needs-you": return self.send([dict(id="n1", kind="fixed_version", issue_id=ISSUES[0]["id"], ticket_id=None, project_id="oneconfig", incident_id=None, asked_at=iso(-90), issue=ISSUES[0], suggested_version="1.4.32")])
-        if p == "/reviews": return self.send(dict(items=[dict(id="r1", ticket_id=list(tickets)[8], number=508, subject="Settings reset every time I restart", category="bug", message_id=801, message_content="That was a bug in 1.4.30 and it's fixed in **1.4.31**.", source="flag", flag_kind="wrong", note="It isn't fixed there.", created_by=5, created_by_name="Juniper", verdict=None, fix_note=None, reviewed_by=None, created_at=iso(-60), reviewed_at=None)], total=1, next_cursor=None))
-        if p.startswith("/reviews/"): return self.send(dict(ok=True))
+        if p == "/reviews":
+            for x in REVIEWS: x.update(number=tickets[x["ticket_id"]]["number"], subject=tickets[x["ticket_id"]]["subject"], category=tickets[x["ticket_id"]]["category"])
+            out = [x for x in REVIEWS if (x["verdict"] is None) == (q.get("status", "open") == "open") and q.get("source") in (None, "", x["source"])]
+            return self.send(dict(items=out, total=len(out), next_cursor=None, sampling=[]))
+        if p.startswith("/reviews/"):
+            x = next(x for x in REVIEWS if x["id"] == p.rsplit("/", 1)[1])
+            x.update(verdict=b["verdict"], fix_note=b.get("fix_note"), reviewed_by=ME, reviewed_at=iso()); return self.send(dict(ok=True))
         if p == "/link-approvals": return self.send([a for x in extra.values() for a in x["link_approvals"] if a["status"] == "open"])
         if x := re.fullmatch(r"/link-approvals/([^/]+)", p):
             for y in extra.values():

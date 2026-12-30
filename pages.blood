@@ -24,6 +24,7 @@ pub fn draw_page(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         "issue" => page_issue(mut u, d, p),
         "builds" => page_builds(mut u, d, p),
         "reviews" => page_reviews(mut u, d, p),
+        "review" => page_review(mut u, d, p),
         "settings" => page_settings(mut u, d, p),
         "set agent" => page_set_agent(mut u, d, p),
         "set limits" => page_set_limits(mut u, d, p),

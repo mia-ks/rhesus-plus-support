@@ -160,7 +160,7 @@ fn ids(all: J, path: str, name: str) -> Vec<str> {
     move out
 }
 
-const PAGES: [str; 35] = ["home", "tickets", "feed", "more", "live", "ticket", "details", "file", "status", "notify", "theme", "clients", "incidents", "incident", "incident edit", "crashes", "crash", "issues", "issue", "builds", "reviews", "settings", "set agent", "set limits", "set health", "set projects", "set knowledge", "set notes", "set server", "set history", "macros", "macro", "rules", "rule", "stats"]
+const PAGES: [str; 36] = ["home", "tickets", "feed", "more", "live", "ticket", "details", "file", "status", "notify", "theme", "clients", "incidents", "incident", "incident edit", "crashes", "crash", "issues", "issue", "builds", "reviews", "settings", "set agent", "set limits", "set health", "set projects", "set knowledge", "set notes", "set server", "set history", "macros", "macro", "rules", "rule", "stats", "review"]
 const SHEETS: [str; 50] = ["find", "sort", "category", "quick", "actions", "owner", "hand back", "resolve", "snooze", "escalate", "send", "macros", "message", "edit", "delete", "flag", "unsent", "link", "fields", "requests", "issue", "incident", "release watch", "split", "merge", "privacy", "block", "export", "erase", "attach", "share file", "sign out", "colour", "disconnect", "candidate", "incident fix", "incident close", "crash issue", "needs you", "issue drop", "build", "review", "frost mode", "limit", "project", "article", "macro drop", "rule drop", "stop frost", "rule macro"]
 
 fn some_id(mut r: Mock, name: str) -> str {
@@ -204,7 +204,7 @@ fn walk(seed: u64, odds: u64, empty: bool, wide: f64, dark: bool) needs { Canvas
         t_step(mut a, mut r, 0.02)
         t_step(mut a, mut r, 0.02)
         assert a.state == IN
-        if n < PAGES.len() { let id: str = some_id(mut r, PAGES[n]); dbg_at(PAGES[n], id); if n < 4 { a.go_tab(PAGES[n]) } else { a.go(PAGES[n], id) } }
+        if n < PAGES.len() { let id: str = some_id(mut r, PAGES[n]); if PAGES[n] == "review" { id = "${t_reviewed(mut r, id)}/$id" }; dbg_at(PAGES[n], id); if n < 4 { a.go_tab(PAGES[n]) } else { a.go(PAGES[n], id) } }
         else { let id: str = some_id(mut r, SHEETS[n - PAGES.len()]); dbg_at(SHEETS[n - PAGES.len()], id); if n % 2 == 0 { a.go("ticket", id) }; a.sheet(SHEETS[n - PAGES.len()], id) }
         for i in 0..4 { t_step(mut a, mut r, 0.1) }
         for i in 0..10 { if a.state == IN { t_poke(mut a, mut r) } }
@@ -395,5 +395,60 @@ test "long ticket lists" {
         let much: Found = t_fill(mut a, [queue_path("live")], "live", "quiet", true, false, 1600)
         assert much.cut
         assert much.rows.len() == 1000
+    }
+}
+
+fn t_reviewed(mut r: Mock, id: str) -> str { let (_, s) = r.answer("/reviews"); for x in parsed(s).items() { if x.s("id") == id { return x.o("ticket_id") } }; "" }
+/// Presses the middle of something on the screen, if it's there.
+fn t_press(mut a: App, mut r: Mock, id: u64) -> bool needs { Canvas } {
+    for s in a.ui.spots {
+        if s.id != id { continue }
+        let (x, y, t): (f64, f64, f64) = ((s.x + s.w / 2.0).to_f64(), (s.y + s.h / 2.0).to_f64(), a.mono())
+        a.touch(0, x, y, t)
+        a.touch(2, x, y, t + 0.05)
+        for i in 0..4 { t_step(mut a, mut r, 0.1) }
+        return true
+    }
+    false
+}
+test "judging a reply" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: parsed(std.sys.Fs.read_text("tests/answers.json")?), odds: 0, empty: false, dice: Dice { s: 3 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        a.go("reviews", "")
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        let ticket: str = t_reviewed(mut r, "r1")
+        a.sheet("review", "r1")
+        for i in 0..12 { t_step(mut a, mut r, 0.1) }
+        // The preview starts at the reply it's about: neither at the top nor at the end.
+        let i: u64 = a.ui.roll_of(key_s("rv.talk", "r1"))
+        assert a.ui.rolls[i].pos > 100.0
+        assert a.ui.rolls[i].pos < a.ui.rolls[i].max - 100.0
+        assert t_press(mut a, mut r, key_s("rv.v", "wrong"))
+        assert a.ui.get("rv.v") == "wrong"
+        // A tap on it shows it over the whole screen, and what was chosen is still chosen there.
+        assert t_press(mut a, mut r, key("rv.big"))
+        assert a.pages[a.pages.len() - 1].id == "$ticket/r1"
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        assert a.sheets.is_empty()
+        assert a.ui.get("rv.v") == "wrong"
+        // The message box is only there once it's asked for.
+        assert !t_press(mut a, mut r, key("sy.more"))
+        assert t_press(mut a, mut r, key("rv.write"))
+        assert !t_press(mut a, mut r, key("rv.save"))
+        a.focus("say:$ticket")
+        t_step(mut a, mut r, 0.1)
+        t_type(mut a, mut r, "that was wrong, sorry")
+        a.act("s.note", ticket)
+        for i in 0..20 { t_step(mut a, mut r, 0.1) }
+        let p: u64 = a.ui.roll_of(a.pages[a.pages.len() - 1].key)
+        assert a.ui.rolls[p].max - a.ui.rolls[p].pos < 3.0
+        t_put_away(mut a, mut r)
+        t_step(mut a, mut r, 0.1)
+        assert t_press(mut a, mut r, key("rv.write"))
+        let n: u64 = a.pages.len()
+        for i in 0..20 { if a.pages.len() == n { let _ = t_press(mut a, mut r, key("rv.save")) } }
+        assert a.pages[a.pages.len() - 1].name == "reviews"
     }
 }

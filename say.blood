@@ -269,9 +269,7 @@ pub fn App.really_say(mut a: App, id: str, mode: str, helper: bool, how: str) {
     a.ui.set("pics:$id", "")
     a.keep_drafts()
     // What was just written is looked at next.
-    let r: u64 = a.ui.roll_of(key_s("ticket", id))
-    a.ui.rolls[r].stick = true
-    a.ui.rolls[r].aim = a.ui.rolls[r].max + 4000.0
+    a.to_end(id)
 }
 
 /// Adds to what's in the box, below what's there already.

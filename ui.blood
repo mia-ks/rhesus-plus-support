@@ -496,8 +496,7 @@ pub fn Ui.field(mut u: Ui, name: str, label: str, hint: str, kind: u64) needs { 
     let head: f32 = if label.is_empty() { 0.0 } else { 17.0 * l.font }
     let size: f32 = 15.0
     let lead: f32 = 21.0 * l.font
-    let text_h: f32 = u.typed_height(name, u.wide - 32.0, size, kind)
-    let h: f32 = std.num.max(if kind == 0 { 76.0 } else { 50.0 }, text_h + head + 26.0)
+    let h: f32 = u.field_height(name, !label.is_empty(), kind)
     let y: f32 = u.y
     u.y += h
     let k: f32 = u.ease(me, if on { 1.0 } else { 0.0 }, 20.0)
@@ -511,6 +510,9 @@ pub fn Ui.field(mut u: Ui, name: str, label: str, hint: str, kind: u64) needs { 
     u.words(name, hint, u.x + 16.0, ty, u.wide - 32.0, std.num.max(lead, h - (ty - y) - 9.0), size, kind)
 }
 
+pub fn Ui.field_height(mut u: Ui, name: str, labelled: bool, kind: u64) -> f32 needs { Canvas } {
+    std.num.max(if kind == 0 { 76.0 } else { 50.0 }, u.typed_height(name, u.wide - 32.0, 15.0, kind) + (if labelled { 17.0 * u.look.font } else { 0.0 }) + 26.0)
+}
 /// How tall the text of a field is. The keyboard's text box knows best while it has it.
 pub fn Ui.typed_height(mut u: Ui, name: str, w: f32, size: f32, kind: u64) -> f32 needs { Canvas } {
     let lead: f32 = size * 1.4 * u.look.font

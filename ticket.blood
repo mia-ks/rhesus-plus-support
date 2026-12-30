@@ -118,18 +118,29 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
         return
     }
-    let rev: u64 = 0
-    for q in ["", "/projects", "/staff"] { if d.find(if q.is_empty() { path.clone() } else { q.clone() }) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
-    if u.talk.ticket != id || u.talk.rev != rev { u.talk = Talk { ticket: id.clone(), rev, lines: talk_of(d, t, u.now) } }
-
     u.begin(p.key)
+    let _ = u.talk(d, t, id, p.key, picking, false, 0)
+    u.end()
+    if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
+}
+
+/// The conversation itself, wherever it's shown. `plain`: only to be read, without anything to decide.
+/// `mark` is the message it's about, or 0. Answers how far down that one starts, or -1.
+pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, page: u64, picking: bool, plain: bool, mark: i64) -> f32 needs { Canvas } {
+    let l: Look = u.look
+    let top: f32 = u.y
+    let at: f32 = -1.0
+    let rev: u64 = 0
+    for q in [ticket_path(id, ""), "/projects", "/staff"] { if d.find(q) is .Some(i) { rev = rev * 4096 + d.docs[i].rev } }
+    if u.talk.ticket != id || u.talk.rev != rev { u.talk = Talk { ticket: id.clone(), rev, lines: talk_of(d, t, u.now) } }
     let lines: Vec<Line> = std.mem.take(mut u.talk.lines)
     let from: u64 = 0
     let all: str = "all:$id"
     if lines.len() > 70 && !u.on(all) {
         from = lines.len() - 60
+        if mark != 0 { for q in 0..from { if lines[q].kind == SAID && t.l("messages")[lines[q].i].n("id") == mark { from = q - std.num.min(q, 6) } } }
         u.gap(6.0)
-        if u.button(key("t.all"), "Earlier messages", .Some(I_CHEVRON_UP), u.x + u.wide / 2.0 - 95.0, u.y, 190.0, 38.0, GREY, false) { u.set(all, "1"); let r: u64 = u.roll_of(p.key); u.rolls[r].stick = false }
+        if u.button(key("t.all"), "Earlier messages", .Some(I_CHEVRON_UP), u.x + u.wide / 2.0 - 95.0, u.y, 190.0, 38.0, GREY, false) { u.set(all, "1"); let r: u64 = u.roll_of(page); u.rolls[r].stick = false }
         u.gap(44.0)
     }
     u.gap(6.0)
@@ -143,7 +154,13 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             if u.sees(u.y, 18.0) { u.mid(day_word(lines[i].at, u.now), u.x + u.wide / 2.0, u.y + 9.0, 11.5, SEMI, MID, l.dim) }
             u.gap(22.0)
         }
-        if lines[i].kind == SAID { u.message(d, t, lines[i], picking, id); i += 1; continue }
+        if lines[i].kind == SAID {
+            let it: bool = mark != 0 && t.l("messages")[lines[i].i].n("id") == mark
+            if it { at = u.y - top }
+            u.message(d, t, lines[i], picking, plain, it, id)
+            i += 1
+            continue
+        }
         let j: u64 = i
         while j < lines.len() && lines[j].kind == DID { j += 1 }
         if j - i > 1 {
@@ -167,16 +184,16 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     }
     if lines.is_empty() { u.nothing(I_MESSAGE_SQUARE, "Nothing here yet", "The first message shows up by itself.", INFO) }
     u.talk.lines = move lines
-    for a in t.l("link_approvals") { if a.s("status") == "open" { u.approval_card(d, t, a) } }
+    if !plain { for a in t.l("link_approvals") { if a.s("status") == "open" { u.approval_card(d, t, a) } } }
     for s in d.sending { if s.ticket == id { u.on_its_way(s, t) } }
+    if plain { return at }
     if t.b("agent_typing") { u.frost_turn(d, t, id) }
     if t.b("can_manage") && !solved(t) && !picking { u.suggested(d, t, id) }
-    u.end()
-    if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
+    at
 }
 
 /// Grey bubbles while a conversation loads.
-priv fn Ui.talk_ghosts(mut u: Ui) needs { Canvas } {
+pub fn Ui.talk_ghosts(mut u: Ui) needs { Canvas } {
     let wave: f32 = std.f32.sin((u.t * 3.4 - std.f64.floor(u.t * 3.4 / 6.2831853) * 6.2831853).to_f32()) * 0.5 + 0.5
     let y: f32 = u.from + 16.0
     let hs: [f32; 5] = [64.0, 92.0, 64.0, 130.0, 76.0]
@@ -231,7 +248,7 @@ pub fn Ui.photo(mut u: Ui, d: Data, url: str) -> (u64, f32, f32, bool) {
     (0, 0.0, 0.0, false)
 }
 
-priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) needs { Canvas } {
+priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool, it: bool, id: str) needs { Canvas } {
     let l: Look = u.look
     let m: view J = t.l("messages")[e.i]
     let kind: str = m.o("author_kind")
@@ -289,7 +306,7 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) ne
         let fh: f32 = if small_print.is_empty() { 0.0 } else { u.blocks[f].h + 5.0 }
         let w: f32 = if note { room } else { std.num.min(most, std.num.max(std.num.max(u.blocks[b].w, fw), head) + 30.0) }
         let words: str = if draft && state == "pending" && !gone { draft_words(d, m) } else { "" }
-        let act: bool = draft && state == "pending" && !gone && t.b("can_manage") && t.s("ownership") == "agent"
+        let act: bool = draft && state == "pending" && !gone && t.b("can_manage") && t.s("ownership") == "agent" && !plain
         let g: u64 = if words.is_empty() { 0 } else { u.lay(key(words), words, most - 30.0, 12.5, SEMI, false) }
         let gh: f32 = if words.is_empty() { 0.0 } else { u.blocks[g].h + 7.0 }
         let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + fh + 11.0 + (if act { 50.0 } else { 0.0 })
@@ -301,6 +318,7 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, id: str) ne
             let back: u32 = if m.b("to_agent") || draft { l.frost } else if note { l.note } else if contact { l.theirs } else if auto { l.card } else { l.mine }
             let bl: f32 = if contact { 5.0 } else { 20.0 }
             let br: f32 = if ours && !note { 5.0 } else { 20.0 }
+            if it { Canvas.corners(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 22.0, 22.0, br + 2.0, bl + 2.0, l.main) }
             Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, back)
             if m.s("delivery") == "held" || !e.held.is_empty() { Canvas.frame(x, y, w, h, 20.0, 1.2, faint(l.on_note, 0.6)) }
             let gl: f32 = u.glow(me)

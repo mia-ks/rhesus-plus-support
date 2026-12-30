@@ -1,0 +1,206 @@
+/// Judging one of Frost's replies: with the conversation in a sheet, or over the whole screen.
+namespace support
+
+priv const VERDICTS: [str; 3] = ["good", "wrong", "harmful"]
+
+/// Which document has this review, and which of its items it is.
+fn Data.review(d: Data, id: str) -> Option<(u64, u64)> {
+    for i in 0..d.docs.len() {
+        if !d.docs[i].path.starts_with("/reviews") { continue }
+        for j in 0..d.docs[i].v.items().len() { if d.docs[i].v.items()[j].s("id") == id { return .Some((i, j)) } }
+    }
+    .None
+}
+priv fn review_name(r: J) -> str { if r.has("subject") { title_of(r) } else { "Ticket #${r.n("number")}" } }
+priv fn review_why(r: J) -> str { "${source_word(r.o("source"))}${if r.has("flag_kind") { " as ${plain(r.o("flag_kind"))}" } else { "" }}${if r.has("created_by_name") { " by ${r.s("created_by_name")}" } else { "" }}" }
+priv fn said_in(t: J, n: i64) -> bool { for m in t.l("messages") { if m.n("id") == n { return true } }; false }
+
+/// Good, wrong and harmful side by side. Answers what's chosen.
+priv fn Ui.verdicts(mut u: Ui, id: str, r: J, back: u32) -> str needs { Canvas } {
+    u.fill("rv.v", id, r.o("verdict"))
+    u.fill("rv.fix", id, r.o("fix_note"))
+    let l: Look = u.look
+    let v: str = u.get("rv.v").to_owned()
+    let words: [str; 3] = ["Good", "Wrong", "Harmful"]
+    let icons: [u32; 3] = [I_THUMBS_UP, I_X, I_TRIANGLE_ALERT]
+    let gap: f32 = 6.0
+    let w: f32 = (u.wide - 2.0 * gap) / 3.0
+    let h: f32 = 50.0
+    for i in 0..3u64 {
+        let x: f32 = u.x + (w + gap) * i.to_f32()
+        let me: u64 = key_s("rv.v", VERDICTS[i])
+        if u.tap(me, x, u.y, w, h) { u.set("rv.v", VERDICTS[i]) }
+        let on: bool = v == VERDICTS[i]
+        let k: f32 = u.ease(me, if on { 1.0 } else { 0.0 }, 22.0)
+        let tone: u8 = verdict_tone(VERDICTS[i])
+        let ink: u32 = mix(l.ink, l.fore(tone), k)
+        Canvas.rect(x, u.y, w, h, 16.0 + 9.0 * k, mix(back, l.back(tone), k))
+        if k > 0.01 { Canvas.frame(x, u.y, w, h, 16.0 + 9.0 * k, 1.6, faint(l.fore(tone), k)) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(x, u.y, w, h, 16.0 + 9.0 * k, faint(l.ink, 0.1 * g)) }
+        let tw: f32 = u.width(words[i], 14.5, BOLD)
+        let iw: f32 = if tw + 40.0 <= w { 24.0 } else { 0.0 }
+        let from: f32 = x + (w - tw - iw) / 2.0
+        if iw > 0.0 { Canvas.icon(icons[i], from, u.y + h / 2.0 - 8.5, 17.0, ink) }
+        let _ = u.line(words[i], std.num.max(x + 6.0, from + iw), u.y + h / 2.0, w - 12.0, 14.5, BOLD, ink)
+    }
+    u.gap(h)
+    move v
+}
+priv fn bad_verdict(v: str) -> bool { v == "wrong" || v == "harmful" }
+/// Whether there's something to save.
+priv fn Ui.judged(u: Ui, r: J) -> bool {
+    let v: view str = u.get("rv.v")
+    !v.is_empty() && (v != r.s("verdict") || bad_verdict(v) && u.typed("rv.fix") != r.s("fix_note").trim())
+}
+priv fn Ui.save_verdict(mut u: Ui, id: str, then: str) {
+    let v: str = u.get("rv.v").to_owned()
+    let f: str = u.typed("rv.fix")
+    u.ask("rv:$id", "PUT", "/reviews/$id", obj(["verdict", quote(v), "fix_note", if f.is_empty() || v == "good" { "null" } else { quote(f) }]), "Saved", then, "/reviews")
+}
+
+/// Starts a conversation at the message it's about, or at its end, and keeps it there until somebody scrolls:
+/// pictures above still change how tall everything is.
+priv fn Ui.settle_at(mut u: Ui, roll: u64, fresh: bool, at: f32) {
+    let flag: str = "moved:$roll"
+    let i: u64 = u.roll_of(roll)
+    if fresh { u.set(flag, "") }
+    if u.f.drag == roll || u.rolls[i].vel != 0.0 || u.rolls[i].stick { u.set(flag, "1") }
+    if u.on(flag) { return }
+    let to: f32 = std.num.clamp(if at < 0.0 { u.rolls[i].max } else { at - 52.0 }, 0.0, u.rolls[i].max)
+    if std.f32.abs(to - u.rolls[i].pos) > 0.5 { u.rolls[i].pos = to; u.moving = true }
+}
+
+pub fn sheet_review(mut u: Ui, d: Data, id: str) needs { Canvas } {
+    let l: Look = u.look
+    let .Some((doc, item)) = d.review(id) else { u.sheet_title("This one is gone", ""); return }
+    let r: view J = d.docs[doc].v.items()[item]
+    let ticket: str = r.o("ticket_id")
+    let mark: i64 = r.n("message_id")
+    let path: str = ticket_path(ticket, "")
+    u.need(path, 40.0)
+    u.need("/projects", 600.0)
+    let full: bool = d.has(path)
+    u.sheet_title(review_name(r), "#${r.n("number")} · ${review_why(r)} · ${ago(iso(r.o("created_at")), u.now)}")
+    if r.has("note") { let _ = u.banner(key("rv.note"), "", r.o("note"), I_FLAG, NOTE, "", false); u.gap(8.0) }
+    // The reply itself, when the conversation doesn't have it.
+    if r.has("message_content") && (!full && !d.bad(path).is_empty() || full && !said_in(d.doc(path), mark)) {
+        let s: str = r.o("message_content")
+        let b: u64 = u.lay(key(s), s, u.wide - 32.0, 14.5, REG, true)
+        let h: f32 = u.blocks[b].h + 28.0
+        Canvas.rect(u.x, u.y, u.wide, h, 20.0, l.mine)
+        u.block(b, u.x + 16.0, u.y + 14.0, LEFT, l.ink)
+        u.gap(h + 8.0)
+    }
+    if !full && !d.bad(path).is_empty() { u.failed(d, path) } else { u.preview(d, id, ticket, full, mark) }
+    u.gap(12.0)
+    let v: str = u.verdicts(id, r, l.high)
+    if bad_verdict(v) { u.gap(8.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
+    if u.finish("Save", FILLED, u.judged(r), d.sent("rv:$id")) { u.save_verdict(id, "shut") }
+}
+
+/// The conversation in a box that scrolls by itself. A tap anywhere shows it over the whole screen.
+priv fn Ui.preview(mut u: Ui, d: Data, id: str, ticket: str, full: bool, mark: i64) needs { Canvas } {
+    let l: Look = u.look
+    // With the keyboard up there's little room.
+    let h: f32 = u.ease(key("rv.tall"), if u.ime > 0.0 { 130.0 } else { std.num.max(180.0, u.h * 0.42) }, 18.0)
+    let (x, y, w) = (u.x, u.y, u.wide)
+    let (page, from, till, y0) = (u.page, u.from, u.till, u.y0)
+    Canvas.rect(x, y, w, h, 22.0, l.bg)
+    let roll: u64 = key_s("rv.talk", id)
+    u.x = x + 10.0
+    u.wide = w - 20.0
+    u.from = y + 4.0
+    u.till = y + h - 4.0
+    if full {
+        let i: u64 = u.roll_of(roll)
+        let fresh: bool = u.rolls[i].total == 0.0
+        u.y = u.roll(roll, ROLL, x, u.from, w, h - 8.0)
+        u.y0 = u.y
+        let at: f32 = u.talk(d, d.doc(ticket_path(ticket, "")), ticket, roll, false, true, mark)
+        u.y += 6.0
+        u.unroll(roll, u.y - u.y0)
+        u.settle_at(roll, fresh, at)
+    } else {
+        u.push_cut(x, u.from, w, h - 8.0)
+        u.from = y - 4.0
+        u.talk_ghosts()
+        u.pop_cut()
+    }
+    Canvas.frame(x, y, w, h, 22.0, 1.0, l.edge)
+    // Over everything in it, so that a tap means one thing only.
+    let me: u64 = key("rv.big")
+    if u.tap(me, x, y, w, h) && full { u.acts.push(.Shut); u.go("review", "$ticket/$id") }
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, y, w, h, 22.0, faint(l.ink, 0.06 * g)) }
+    Canvas.rect(x + w - 42.0, y + 8.0, 34.0, 34.0, 17.0, l.high)
+    Canvas.icon(I_MAXIMIZE_2, x + w - 33.0, y + 17.0, 16.0, l.ink)
+    u.x = x
+    u.wide = w
+    u.page = page
+    u.from = from
+    u.till = till
+    u.y0 = y0
+    u.y = y + h
+}
+
+/// The whole conversation with the verdict below it. The pencil puts the message box there instead.
+pub fn page_review(mut u: Ui, d: Data, p: Page) needs { Canvas } {
+    let l: Look = u.look
+    let cut: u64 = 0
+    while cut < p.id.len() && p.id.byte(cut) != 47 { cut += 1 }
+    let ticket: str = p.id[..cut].clone()
+    let id: str = p.id[std.num.min(cut + 1, p.id.len())..].clone()
+    let .Some((doc, item)) = d.review(id) else {
+        u.bar("Quality review", "", 0.0)
+        u.begin(p.key)
+        u.nothing(I_BADGE_CHECK, "This one is gone", "Somebody may have reviewed it already.", INFO)
+        u.end()
+        return
+    }
+    let r: view J = d.docs[doc].v.items()[item]
+    let path: str = ticket_path(ticket, "")
+    u.need(path, 40.0)
+    u.need("/projects", 600.0)
+    // Kept for as long as it's looked at here.
+    u.need(d.docs[doc].path.clone(), 600.0)
+    let full: bool = d.has(path)
+    let t: view J = d.doc(path)
+    let i: u64 = u.roll_of(p.key)
+    let fresh: bool = u.rolls[i].total == 0.0
+    let write: str = "rv.write:$id"
+    if fresh { u.set(write, "") }
+    let writing: bool = full && u.on(write)
+    u.bar(review_name(r), "#${r.n("number")} · ${review_why(r)}", if writing { 132.0 } else { 88.0 })
+    if full {
+        let y: f32 = u.top + 30.0
+        if u.knob(key("rv.write"), I_PENCIL, u.w - 32.0, y, 20.0, 20.0, if writing { l.main } else { 0 }, if writing { l.on_main } else { l.ink }) { u.flip(write); u.acts.push(.Blur) }
+        if u.knob(key("t.info"), I_INFO, u.w - 76.0, y, 20.0, 21.0, 0, l.ink) { u.go("details", ticket) }
+        if writing { if u.knob(key("t.more"), I_ELLIPSIS_VERTICAL, u.w - 120.0, y, 20.0, 21.0, 0, l.ink) { u.sheet("actions", ticket) } }
+    }
+    u.column()
+    let low: f32 = u.till
+    u.fill("rv.v", id, r.o("verdict"))
+    u.fill("rv.fix", id, r.o("fix_note"))
+    let v: str = u.get("rv.v").to_owned()
+    let ready: bool = u.judged(r) || d.sent("rv:$id")
+    let tall: f32 = if writing { u.say_height(d, t, ticket) } else { 74.0 + (if bad_verdict(v) { u.field_height("rv.fix", true, 0) + 8.0 } else { 0.0 }) + (if ready { 58.0 } else { 0.0 }) }
+    u.till = low - tall
+    if full {
+        u.begin(p.key)
+        let at: f32 = u.talk(d, t, ticket, p.key, false, !writing, r.n("message_id"))
+        u.end()
+        u.settle_at(p.key, fresh, at)
+    } else if d.bad(path).is_empty() { u.talk_ghosts() } else { u.y = u.from + 10.0; u.failed(d, path) }
+    if writing { u.say_panel(d, t, ticket, low); return }
+
+    // Nothing of the conversation can be pressed through the panel.
+    let y: f32 = low - tall
+    u.column()
+    u.spot(key("rv.panel"), TAP, 0.0, y, u.w, u.h - y)
+    Canvas.corners(0.0, y, u.w, u.h - y, 24.0, 24.0, 0.0, 0.0, l.low)
+    u.y = y + 12.0
+    let _ = u.verdicts(id, r, l.high)
+    if bad_verdict(v) { u.gap(8.0); u.field("rv.fix", "What it should have said (optional)", "", 0) }
+    if ready { u.gap(8.0); if u.button(key("rv.save"), "Save", .None, u.x, u.y, u.wide, 50.0, FILLED, d.sent("rv:$id")) { u.save_verdict(id, "back") } }
+}

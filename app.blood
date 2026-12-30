@@ -212,12 +212,20 @@ pub fn App.send(mut a: App, move k: Ask) {
     a.dirty = true
 }
 
+/// Shows the end of a conversation, if it's the one on the screen.
+pub fn App.to_end(mut a: App, ticket: str) {
+    let p: Page = a.pages[a.pages.len() - 1].clone()
+    if !(p.name == "ticket" && p.id == ticket || p.name == "review" && p.id.starts_with("$ticket/")) { return }
+    let r: u64 = a.ui.roll_of(p.key)
+    a.ui.rolls[r].stick = true
+    a.ui.rolls[r].aim = END
+}
+
 /// Puts a message on its way, and into the conversation at once.
 pub fn App.post(mut a: App, ticket: str, text: str, mode: str, body: str, path: str) {
     a.ids += 1
     a.d.sending.push(Sending { key: "send${a.ids}", ticket: ticket.clone(), text: text.clone(), mode: mode.clone(), at: a.ui.now, bad: "", path: path.clone(), body: body.clone(), id: "", pics: texts(a.ui.get("pics.now")), done: [], then: a.ui.get("next:$ticket").to_owned() })
-    let top: u64 = a.pages.len() - 1
-    if a.pages[top].name == "ticket" && a.pages[top].id == ticket { let r: u64 = a.ui.roll_of(a.pages[top].key); a.ui.rolls[r].stick = true; a.ui.rolls[r].aim = END }
+    a.to_end(ticket)
     a.ui.set("next:$ticket", "")
     a.post_again(a.d.sending.len() - 1)
 }
