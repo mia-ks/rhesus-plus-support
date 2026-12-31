@@ -181,7 +181,8 @@ fn App.fetch(mut a: App, i: u64) {
     let url: str = if path.starts_with("http") { a.at(path) } else { "${a.server}${full(path)}" }
     // The session is only for the backend.
     let h: Vec<str> = if path.starts_with("http") { [] } else { a.heads(false) }
-    let id: u64 = a.http(Q_DOC, "GET", url, "", move h, 0, path, no_ask())
+    let asked: bool = is_asked(path)
+    let id: u64 = a.http(Q_DOC, if asked { "POST" } else { "GET" }, url, "", move h, if asked { 65000 } else { 0 }, path, no_ask())
     a.d.docs[i].busy = id
     a.d.docs[i].stale = false
 }
@@ -199,7 +200,7 @@ fn App.supply(mut a: App) {
         let d: view Doc = a.d.docs[i]
         if d.busy != 0 || a.ui.t < d.next { continue }
         // What the backend refused stays refused until something asks again.
-        if d.tries > 0 && !d.stale && d.status >= 400 && d.status < 500 && d.status != 429 { continue }
+        if d.tries > 0 && !d.stale && (is_asked(d.path) || d.status >= 400 && d.status < 500 && d.status != 429) { continue }
         if d.stale || d.at == 0.0 || a.ui.t - d.at > n.age { a.fetch(i) }
     }
     if a.d.docs.len() > 160 {
@@ -295,8 +296,11 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
         a.d.docs[i].v = move v
         a.d.docs[i].at = a.ui.t
         a.d.docs[i].bad = ""
+        let turns: u64 = a.d.docs[i].tries
         a.d.docs[i].tries = 0
         a.d.docs[i].rev += 1
+        // More translations are on the way: it's looked at again a few seconds later, for a while.
+        if is_asked(path) && a.d.docs[i].v.b("pending") && turns < 20 { a.d.docs[i].tries = turns + 1; a.d.docs[i].stale = true; a.d.docs[i].next = a.ui.t + 4.0 }
         if path == "/v1/me" { a.met() }
         else if path == "/me/status" { let n: i64 = a.d.docs[i].v.n("user_id"); if n != a.d.user { a.d.user = n; a.met() } }
         else if path.starts_with("/tickets/") {
@@ -319,7 +323,7 @@ fn App.arrived(mut a: App, path: str, id: u64, status: i64, ok: bool, after: str
     a.d.docs[i].tries += 1
     let n: u64 = a.d.docs[i].tries
     // The line, the server and its limits get better by themselves. A refusal doesn't.
-    if status == 0 || status >= 500 || status == 429 {
+    if !is_asked(path) && (status == 0 || status >= 500 || status == 429) {
         let wait: f64 = if status == 429 { std.num.max(number(after), 5.0) } else { std.num.min(30.0, 1.5 * (1 << std.num.min(n, 5)).to_f64()) }
         a.d.docs[i].next = a.ui.t + wait
         a.d.docs[i].stale = true
@@ -347,7 +351,16 @@ fn App.settle(mut a: App, path: str) {
     let all: Vec<Sending> = std.mem.take(mut a.d.sending)
     for s in move all {
         let there: bool = false
-        if !s.id.is_empty() && path == ticket_path(s.ticket, "") { for m in a.d.doc(path).l("messages") { if m.s("id") == s.id { there = true } } }
+        let twins: Vec<(str, str)> = []
+        if !s.id.is_empty() && path == ticket_path(s.ticket, "") {
+            for m in a.d.doc(path).l("messages") {
+                if m.s("id") != s.id { continue }
+                there = true
+                let f: view Vec<J> = m.l("attachment_ids")
+                for i in 0..std.num.min(f.len(), s.pics.len()) { twins.push((f[i].text.clone(), s.pics[i].clone())) }
+            }
+        }
+        for (k, v) in move twins { a.d.twins.insert(k, v) }
         if !there { kept.push(move s) }
     }
     a.d.sending = move kept
@@ -462,6 +475,7 @@ pub fn App.back(mut a: App) {
     if !a.editing.is_empty() { a.blur(); return }
     if a.sign.step != 0 { a.stop_signing(""); return }
     let i: u64 = a.sheets.len()
+    if i == 0 && a.ui.reader.pick.on { a.ui.reader.pick = no_pick(); return }
     while i > 0 { i -= 1; if !a.sheets[i].leaving { a.sheets[i].leaving = true; return } }
     if a.state == IN && a.pages.len() > 1 { a.pop() ; return }
     if a.state == IN && a.tab != "home" { a.go_tab("home"); return }
@@ -611,6 +625,7 @@ pub fn App.sign_out(mut a: App) {
     a.d.perms = 0
     a.d.user = 0
     a.d.sending.clear()
+    a.d.twins = Map.new<str, str>()
     a.ui.forget("say:")
     a.keep_drafts()
     a.keep()

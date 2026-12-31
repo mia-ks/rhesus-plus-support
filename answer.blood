@@ -1,0 +1,124 @@
+/// Answering one message in particular, and the English under those in other languages.
+namespace support
+
+// ── answers ─────────────────────────────────────────────────────────────────────────────────
+
+/// Whether the player can be answered on this message. Never one only staff see.
+pub fn answerable(m: J) -> bool {
+    !m.s("id").is_empty() && !m.b("internal") && !m.b("to_agent") && !m.has("deleted_at") && m.s("author_kind") != "system" && (m.s("delivery").is_empty() || m.s("delivery") == "sent")
+}
+/// The message the next one answers, or "". It's left out where it may not be named: a reply can't point at a note.
+pub fn Ui.answers(u: Ui, t: J, id: str, mode: str) -> str {
+    let n: view str = u.get("to:$id")
+    if n.is_empty() { return "" }
+    let m: view J = message_of(t, n)
+    if m.s("id") != n || m.has("deleted_at") || mode == "reply" && !answerable(m) { return "" }
+    n.to_owned()
+}
+pub fn who_said(t: J, m: J) -> str {
+    let kind: view str = m.s("author_kind")
+    if kind == "contact" { return player(t) }
+    if !m.s("author_name").is_empty() { return m.o("author_name") }
+    if kind == "agent" { frost(t) } else if kind == "staff" { "Staff" } else { "Automatic message" }
+}
+/// A message in one line, in English if there's a translation.
+pub fn gist_of(d: Data, id: str, t: J, m: J) -> str {
+    if m.has("deleted_at") { return "Deleted message" }
+    if d.in_english(id, m) is .Some((english, _)) { return cut_to(plain_text(english), 200) }
+    let s: str = cut_to(plain_text(m.o("content")), 200)
+    if !s.is_empty() { return s }
+    for f in m.l("attachment_ids") { let n: str = file_of(t, f.text).o("file_name"); return if n.is_empty() { "File" } else { n } }
+    "Empty message"
+}
+/// Who the message `m` answers and what they said, or nothing.
+pub fn quoted(d: Data, id: str, t: J, m: J) -> Option<(str, str)> {
+    if !m.has("reply_to_id") { return .None }
+    let of: view J = message_of(t, m.o("reply_to_id"))
+    if of.s("id") != m.s("reply_to_id") { return .Some(("", "A message that isn't shown here")) }
+    .Some((who_said(t, of), gist_of(d, id, t, of)))
+}
+/// That, as a line in or above a bubble.
+pub fn Ui.quote_line(u: Ui, who: str, said: str, x: f32, y: f32, w: f32, ink: u32, dim: u32) needs { Canvas } {
+    let k: f32 = u.look.font
+    let cy: f32 = y + 9.0 * k
+    Canvas.rect(x, y, 2.5, 18.0 * k, 1.25, faint(ink, 0.7))
+    let a: f32 = if who.is_empty() { 0.0 } else { u.line(who, x + 10.0, cy, w * 0.5, 12.5, BOLD, ink) + 7.0 }
+    let _ = u.line(said, x + 10.0 + a, cy, w - 10.0 - a, 12.5, REG, dim)
+}
+/// Goes to a message of the conversation on page `page` and rings it for a moment.
+pub fn Ui.leap(mut u: Ui, page: u64, id: str) {
+    let to: str = u.get("leap:$id").to_owned()
+    if to.is_empty() { return }
+    for m in u.moor.marks {
+        if "${m.id}" != to { continue }
+        let i: u64 = u.roll_of(page)
+        let r: Roll = u.rolls[i]
+        r.vel = 0.0
+        r.aim = std.num.clamp(m.top - r.view * 0.25, 0.0, r.max)
+        u.rolls[i] = r
+        u.moor.lit = m.id
+        u.moor.lit_at = u.t
+        u.moving = true
+        u.set("leap:$id", "")
+        return
+    }
+    // It may be among the earlier ones, which aren't shown at first.
+    if u.on("all:$id") { u.set("leap:$id", "") } else { u.set("all:$id", "1"); u.moving = true }
+}
+
+// ── translations ────────────────────────────────────────────────────────────────────────────
+
+pub fn words_path(ticket: str) -> str { ticket_path(ticket, "/translations") }
+
+/// Another one whenever somebody writes or changes something the player can see.
+priv fn talk_version(t: J) -> str {
+    let (last, edited): (i64, str) = (0, "")
+    for m in t.l("messages") {
+        if m.b("internal") || m.s("author_kind") == "system" { continue }
+        last = std.num.max(last, m.n("id"))
+        if m.s("edited_at") > edited { edited = m.o("edited_at") }
+    }
+    "$last $edited"
+}
+/// Asks for the translations of a ticket's messages: once, and again when there's something new to translate.
+pub fn Ui.translate(mut u: Ui, d: Data, t: J, id: str) {
+    let p: str = words_path(id)
+    let v: str = talk_version(t)
+    let k: str = "words:$id"
+    if u.get(k) != v {
+        u.set(k, v)
+        if d.find(p) is .Some { u.acts.push(.Again(p.clone())) }
+    }
+    u.need(p, 1.0e9)
+}
+/// What a message says in English, and the language it's in.
+pub fn Data.in_english(d: Data, ticket: str, m: J) -> Option<(str, str)> {
+    if m.b("internal") || m.b("to_agent") || m.has("deleted_at") { return .None }
+    for w in d.doc(words_path(ticket)).l("translations") { if w.s("message_id") == m.s("id") && !w.s("content").trim().is_empty() { return .Some((w.o("content"), w.o("source_language"))) } }
+    .None
+}
+
+/// The languages to choose from, as on the dashboard.
+const SPOKEN: [str; 17] = ["es", "pt", "de", "fr", "it", "nl", "pl", "ru", "uk", "tr", "ar", "hi", "id", "vi", "zh", "ja", "ko"]
+pub fn Ui.languages(mut u: Ui, d: Data) needs { Canvas } {
+    let p: str = "/me/languages"
+    u.need(p, 300.0)
+    if !d.has(p) { return }
+    u.title("Languages you speak")
+    u.para("Messages in other languages get an English translation under them.", 13.0, REG, LEFT, u.look.dim)
+    u.gap(8.0)
+    let mine: Vec<str> = []
+    for x in d.doc(p).l("languages") { mine.push(x.text.clone()) }
+    let all: Vec<str> = []
+    for x in SPOKEN { all.push(x.clone()) }
+    for x in mine { if !all.contains(x) { all.push(x.clone()) } }
+    let (words, on): (Vec<str>, Vec<bool>) = ([], [])
+    for x in all { words.push(language_label(x)); on.push(mine.contains(x)) }
+    if u.tags("st.lang", all.view_of(), words.view_of(), on.view_of()) is .Some(x) {
+        if d.sent("languages") { return }
+        let next: Vec<str> = []
+        for y in mine { if y != x { next.push(y.clone()) } }
+        if !mine.contains(x) { next.push(x) }
+        u.ask("languages", "PUT", p, obj(["languages", quotes(next)]), "", "languages", p)
+    }
+}

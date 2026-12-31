@@ -7,7 +7,7 @@ pub fn App.act(mut a: App, what: str, id: str) {
     match what {
         "say" => a.say(id, ""),
         "empty" => a.write(id, ""),
-        "empty box" => { a.write("say:$id", ""); a.ui.set("macro:$id", ""); a.ui.set("macro.name:$id", ""); a.ui.set("pics:$id", ""); a.keep_drafts() },
+        "empty box" => { a.write("say:$id", ""); a.ui.set("to:$id", ""); a.ui.set("macro:$id", ""); a.ui.set("macro.name:$id", ""); a.ui.set("pics:$id", ""); a.keep_drafts() },
         "s.whisper" => a.really_say(id, "whisper", false, ""),
         "s.note" => a.really_say(id, "note", false, ""),
         "s.helper" => { let how: str = a.ui.get("then:$id").to_owned(); a.really_say(id, "reply", true, how) },
@@ -16,7 +16,20 @@ pub fn App.act(mut a: App, what: str, id: str) {
         "resolve" => { let b: str = a.ui.get("resolve.body:$id").to_owned(); a.settle_ticket(id, b, if b.contains("\"closed\"") { "Closed" } else { "Resolved" }, "shut") },
         "send again" => { if a.sending(id) is .Some(i) { a.post_again(i) } },
         "forget message" => { if a.sending(id) is .Some(i) { let _ = a.d.sending.try_remove(i) } },
-        "take back" => { if a.sending(id) is .Some(i) { let (t, s, m) = (a.d.sending[i].ticket.clone(), a.d.sending[i].text.clone(), a.d.sending[i].mode.clone()); let _ = a.d.sending.try_remove(i); a.add_text(t, s); a.ui.set("mode:$t", m) } },
+        "take back" => { if a.sending(id) is .Some(i) { let (t, s, m) = (a.d.sending[i].ticket.clone(), a.d.sending[i].text.clone(), a.d.sending[i].mode.clone()); let to: str = parsed(a.d.sending[i].body).o("reply_to_id"); let _ = a.d.sending.try_remove(i); a.add_text(t, s); a.ui.set("mode:$t", m); a.ui.set("to:$t", to) } },
+        "reply to" => {
+            let (t, m) = halves(id)
+            let of: view J = a.d.ticket(t)
+            let said: view J = message_of(of, m)
+            let inside: bool = said.b("internal") || said.b("to_agent")
+            let mode: str = mode_of(a.ui, a.d, of, t)
+            // An older backend doesn't know answers, and what's deleted can't be answered: the text is quoted instead.
+            if said.s("id") != m || said.at("reply_to_id").is_none() || said.has("deleted_at") || !inside && mode == "reply" && !answerable(said) { a.act("quote", id); return }
+            // What only staff see is answered in a note.
+            if inside && mode == "reply" { a.ui.set("mode:$t", "note") }
+            a.ui.set("to:$t", m)
+            a.focus("say:$t")
+        },
         "edit draft" | "quote" => {
             let (t, m) = halves(id)
             let s: str = message_of(a.d.ticket(t), m).o("content")
@@ -47,7 +60,7 @@ pub fn App.act(mut a: App, what: str, id: str) {
             let kept: str = ""
             let had: bool = false
             for p in was.split("\n") { if p.is_empty() { continue }; if p == id { had = true; continue }; if !kept.is_empty() { kept.push("\n") }; kept.push(p) }
-            if !had { if a.ui.picked(t) >= 4 { a.tell("A message can have up to 4 pictures.", true); return }; if !kept.is_empty() { kept.push("\n") }; kept.push(id) }
+            if !had { if a.ui.picked(t) >= PICS_MOST { a.tell("A message can have up to $PICS_MOST pictures.", true); return }; if !kept.is_empty() { kept.push("\n") }; kept.push(id) }
             a.ui.set("pics:$t", kept)
         },
         "allow pictures" => a.out.push(.AskPictures),
@@ -67,9 +80,12 @@ pub fn App.after(mut a: App, k: Ask, ok: bool, status: i64, v: J) {
     if !ok {
         if k.then == "claimed" && status == 409 { a.tell(if v.s("owner_name").is_empty() { "Someone else took this ticket first." } else { "${v.s("owner_name")} took this ticket first." }, true); return }
         if k.then == "claimed" && status == 429 { a.tell(if v.s("message").is_empty() { "You're at your claim limit. Release a ticket first." } else { v.o("message") }, true); return }
+        if k.then == "tip gone" && (status == 404 || status == 405) { return }
         a.tell(why(status, v), true)
         return
     }
+    // A bug that isn't fixed yet keeps its ticket on hold instead.
+    if k.key.starts_with("resolve:") && v.s("status") == "on_hold" { a.tell(if k.then == "shut" { "On hold until the fix ships" } else { "Sent. On hold until the fix ships." }, false) }
     if k.then.starts_with("macro ") {
         let t: str = a.ui.get("macro.for").to_owned()
         a.shut_all()
@@ -201,6 +217,8 @@ pub fn App.after_more(mut a: App, k: Ask, v: J) {
             a.pop()
             if v.has("id") { a.go("incident", v.o("id")) }
         },
+        // Other messages may need a translation now.
+        "languages" => for x in mut a.d.docs { if x.path.ends_with("/translations") { x.stale = true; x.tries = 0; x.next = 0.0 } },
         "rule tested" => a.ui.set("ru.result", v.write()),
         _ => {},
     }

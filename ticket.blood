@@ -5,18 +5,19 @@ pub const SAID: u8 = 0
 pub const DID: u8 = 1
 
 /// A line of a conversation: message or event `i` of the ticket, and what was worked out about it.
-pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool }
+pub struct Line { kind: u8, at: f64, order: i64, i: u64, k: u64, icon: u32, tone: u8, text: str, was: str, screened: bool, held: str, failed: bool, solved: str, welcome: bool, link: str }
 /// What a conversation is shown for: a message, and the events that solved and reopened the ticket. 0 where there's none.
 @derive(Copy) pub struct Graded { mark: i64, solved: i64, back: i64 }
 pub const NO_GRADED: Graded = Graded { mark: 0, solved: 0, back: 0 }
 pub struct Talk { path: str, rev: u64, lines: Vec<Line> }
-/// A message and how far down the conversation it ends.
-@derive(Copy) pub struct Berth { id: i64, end: f32 }
+/// A message and how far down the conversation it starts and ends.
+@derive(Copy) pub struct Berth { id: i64, top: f32, end: f32 }
 /// The conversation on page `page` since `since`: what its height came from last, and where its messages ended.
-pub struct Moor { page: u64, since: f64, from: u64, marks: Vec<Berth> }
-pub fn no_moor() -> Moor { Moor { page: 0, since: 0.0, from: 0, marks: [] } }
+/// `lit` is ringed since `lit_at`, because something led there.
+pub struct Moor { page: u64, since: f64, from: u64, marks: Vec<Berth>, lit: i64, lit_at: f64 }
+pub fn no_moor() -> Moor { Moor { page: 0, since: 0.0, from: 0, marks: [], lit: 0, lit_at: 0.0 } }
 
-priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false } }
+priv fn line_of(kind: u8, at: f64, order: i64, i: u64) -> Line { Line { kind, at, order, i, k: 0, icon: I_INFO, tone: PLAIN, text: "", was: "", screened: false, held: "", failed: false, solved: "", welcome: false, link: "" } }
 
 /// What a ticket says in the lists, for as long as the ticket itself is on its way.
 pub fn Data.summary(d: Data, id: str) -> view J {
@@ -87,6 +88,7 @@ pub fn talk_of(d: Data, t: J, now: f64) -> Vec<Line> needs { Canvas } {
         l.tone = w.tone
         l.text = w.text.clone()
         l.k = key(l.text)
+        l.link = event_link(t, e)
         out.push(move l)
     }
     out.sort_by() { (a: Line, b: Line) -> std.Ordering => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else if a.order < b.order { .Less } else if a.order > b.order { .Greater } else if a.i < b.i { .Less } else if a.i > b.i { .Greater } else { .Equal } }
@@ -101,6 +103,8 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.need("/projects", 600.0)
     // Whose names the events show.
     if d.views() { u.need("/staff", 600.0) }
+    // The name on what we're about to send.
+    u.need("/me/public-name", 600.0)
     let full: bool = d.has(path)
     let t: view J = d.ticket(id)
     // Along with the ticket, not after it, or they'd push the conversation up once it's there.
@@ -134,6 +138,7 @@ pub fn page_ticket(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     u.hold_still(d, t, id, path, p.key, picking)
     u.begin(p.key)
     let _ = u.talk(d, t, id, path, p.key, picking, false, NO_GRADED)
+    u.leap(p.key, id)
     u.end()
     if picking { u.split_panel(t, id, low) } else { u.say_panel(d, t, id, low) }
 }
@@ -145,7 +150,7 @@ priv const SETTLING: f64 = 0.4
 /// first and scrolled by as much as the messages on the screen would have moved. They stay where they are.
 priv fn Ui.hold_still(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool) needs { Canvas } {
     let i: u64 = u.roll_of(page)
-    if u.moor.page != page { u.moor = Moor { page, since: u.t, from: 0, marks: [] } }
+    if u.moor.page != page { u.moor = no_moor(); u.moor.page = page; u.moor.since = u.t }
     let from: u64 = u.heights(d, id, path, picking)
     if u.moor.from == from { return }
     let first: bool = u.rolls[i].total == 0.0
@@ -195,7 +200,7 @@ priv fn Ui.hold_still(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, p
 /// Changes whenever anything does that the height of the messages comes from.
 priv fn Ui.heights(u: Ui, d: Data, id: str, path: str, picking: bool) -> u64 {
     let s: str = "${u.w - u.left - u.right}|${u.look.font}|$picking|${u.on("all:$id")}"
-    for q in [path.clone(), "/projects", "/staff"] { if d.find(q) is .Some(i) { s.push("|${d.docs[i].rev}") } }
+    for q in [path.clone(), words_path(id), "/projects", "/staff"] { if d.find(q) is .Some(i) { s.push("|${d.docs[i].rev}") } }
     let n: u64 = key(s)
     for p in d.photos { n = mixed(n, p.id); n = mixed(n, (p.w * 4096.0 + p.h).to_u64() * 2 + (if p.bad { 1 } else { 0 })) }
     if n == 0 { 1 } else { n }
@@ -204,6 +209,11 @@ priv fn Ui.heights(u: Ui, d: Data, id: str, path: str, picking: bool) -> u64 {
 
 /// The conversation itself, wherever it's shown. `plain`: only to be read, without anything to decide.
 /// `path` is where `t` came from. `g.mark` is ringed. Answers how far down that one starts, or -1.
+priv fn Ui.day_line(mut u: Ui, at: f64) needs { Canvas } {
+    u.gap(10.0)
+    if u.sees(u.y, 18.0) { u.mid(day_word(at, u.now), u.x + u.wide / 2.0, u.y + 9.0, 11.5, SEMI, MID, u.look.dim) }
+    u.gap(22.0)
+}
 pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking: bool, plain: bool, g: Graded) -> f32 needs { Canvas } {
     let l: Look = u.look
     let mark: i64 = g.mark
@@ -214,6 +224,9 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
     if u.talk.path != path || u.talk.rev != rev { u.talk = Talk { path: path.clone(), rev, lines: talk_of(d, t, u.now) } }
     let lines: Vec<Line> = std.mem.take(mut u.talk.lines)
     if !plain { u.moor.marks.clear() }
+    if !u.dry && d.has(path) { u.translate(d, t, id) }
+    let lit: i64 = if !plain && u.t - u.moor.lit_at < LIT { u.moor.lit } else { 0 }
+    if lit != 0 { u.moving = true }
     let from: u64 = 0
     let all: str = "all:$id"
     if lines.len() > 70 && !u.on(all) {
@@ -230,15 +243,15 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
         let when: Date = local(lines[i].at)
         if when.days != day {
             day = when.days
-            u.gap(10.0)
-            if u.sees(u.y, 18.0) { u.mid(day_word(lines[i].at, u.now), u.x + u.wide / 2.0, u.y + 9.0, 11.5, SEMI, MID, l.dim) }
-            u.gap(22.0)
+            u.day_line(lines[i].at)
         }
         if lines[i].kind == SAID {
             let it: bool = mark != 0 && t.l("messages")[lines[i].i].n("id") == mark
             if it { at = u.y - top }
-            u.message(d, t, lines[i], picking, plain, it, id)
-            if !plain { u.moor.marks.push(Berth { id: t.l("messages")[lines[i].i].n("id"), end: u.y - top }) }
+            let n: i64 = t.l("messages")[lines[i].i].n("id")
+            let y0: f32 = u.y - top
+            u.message(d, t, t.l("messages")[lines[i].i], lines[i], no_way(), picking, plain, it || lit != 0 && n == lit, id)
+            if !plain { u.moor.marks.push(Berth { id: n, top: y0, end: u.y - top }) }
             i += 1
             continue
         }
@@ -267,14 +280,21 @@ pub fn Ui.talk(mut u: Ui, d: Data, t: J, id: str, path: str, page: u64, picking:
     }
     if lines.is_empty() { u.nothing(I_MESSAGE_SQUARE, "Nothing here yet", "The first message shows up by itself.", INFO) }
     u.talk.lines = move lines
+    for s in d.sending {
+        if s.ticket != id { continue }
+        let when: Date = local(s.at)
+        if when.days != day { day = when.days; u.day_line(s.at) }
+        u.on_its_way(d, t, s, id)
+    }
     if !plain { for a in t.l("link_approvals") { if a.s("status") == "open" { u.approval_card(d, t, a) } } }
-    for s in d.sending { if s.ticket == id { u.on_its_way(s, t) } }
     if plain { return at }
     if t.b("agent_typing") { u.frost_turn(d, t, id) }
     if t.b("can_manage") && !solved(t) && !picking { u.suggested(d, t, id) }
     at
 }
 
+/// How long a message is ringed that something led to.
+priv const LIT: f64 = 1.8
 priv const SOLVED_HERE: str = "Solved here"
 /// What to call this event when it's one of those the conversation is shown for.
 priv fn turned(t: J, e: Line, g: Graded) -> str {
@@ -322,12 +342,23 @@ priv fn Ui.event_line(mut u: Ui, e: Line) needs { Canvas } {
     let y: f32 = u.y
     u.y += h + 13.0
     if !u.sees(y, h) { return }
-    let ink: u32 = if e.tone == PLAIN { l.dim } else { l.fore(e.tone) }
+    let ink: u32 = if !e.link.is_empty() { l.main } else if e.tone == PLAIN { l.dim } else { l.fore(e.tone) }
     let cx: f32 = u.x + u.wide / 2.0
     let time: str = hours(local(e.at))
     let one: bool = h < 20.0 * l.font
     let tw: f32 = if one { u.width(" · $time", 12.5, REG) } else { 0.0 }
-    let left: f32 = cx - (w + tw + 23.0) / 2.0
+    let out: f32 = if e.link.is_empty() { 0.0 } else { 20.0 }
+    let left: f32 = cx - (w + tw + 23.0 + out) / 2.0
+    // Tapped it opens the issue, held it copies the link.
+    if out > 0.0 {
+        let me: u64 = key_n(e.link, e.at.to_i64().to_u64())
+        let (bx, bw): (f32, f32) = (left - 12.0, w + tw + 23.0 + out + 24.0)
+        let hit: u8 = u.tap_hold(me, bx, y - 7.0, bw, h + 13.0)
+        if hit == 1 { u.acts.push(.Open(e.link.clone())) } else if hit == 2 { u.acts.push(.Copy(e.link.clone())) }
+        let g: f32 = u.glow(me)
+        if g > 0.01 { Canvas.rect(bx, y - 5.0, bw, h + 9.0, 14.0, faint(l.main, 0.14 * g)) }
+        Canvas.icon(I_EXTERNAL_LINK, left + 23.0 + w + tw + 6.0, y + 8.4 * l.font - 7.0, 14.0, ink)
+    }
     Canvas.icon(e.icon, left, y + 9.0 * l.font - 7.5, 15.0, ink)
     u.block(b, left + 23.0, y, LEFT, ink)
     if one { u.mid(" · $time", left + 23.0 + w, y + 8.4 * l.font, 12.5, REG, LEFT, l.dim) }
@@ -336,12 +367,12 @@ priv fn Ui.event_line(mut u: Ui, e: Line) needs { Canvas } {
 /// One of a ticket's files by its number.
 pub fn file_of(t: J, id: str) -> view J { for f in t.l("attachments") { if f.s("id") == id { return f } }; t }
 pub fn is_image(f: J) -> bool {
-    if is_video(f) { return false }
+    if is_video(f) || f.b("download_only") { return false }
     let n: str = f.s("file_name").lower()
     f.s("kind") == "screenshot" || f.s("content_type").starts_with("image/") || n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".webp") || n.ends_with(".gif")
 }
 pub fn is_text(f: J) -> bool {
-    if is_image(f) || is_video(f) { return false }
+    if is_image(f) || is_video(f) || f.b("download_only") { return false }
     if f.s("kind") == "log" || f.s("kind") == "crash_report" || f.s("content_type").starts_with("text/") || f.s("content_type") == "application/json" { return true }
     let n: str = f.s("file_name").lower()
     for e in [".log", ".txt", ".json", ".json5", ".toml", ".yml", ".yaml", ".cfg", ".conf", ".properties", ".ini", ".csv", ".md", ".xml"] { if n.ends_with(e) { return true } }
@@ -363,9 +394,9 @@ pub fn Ui.photo(mut u: Ui, d: Data, url: str) -> (u64, f32, f32, bool) {
     (0, 0.0, 0.0, false)
 }
 
-priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool, it: bool, id: str) needs { Canvas } {
+/// `way` is how far a message of ours is that the backend doesn't have yet.
+priv fn Ui.message(mut u: Ui, d: Data, t: J, m: J, e: Line, way: Way, picking: bool, plain: bool, it: bool, id: str) needs { Canvas } {
     let l: Look = u.look
-    let m: view J = t.l("messages")[e.i]
     let kind: str = m.o("author_kind")
     let k: f32 = l.font
     let n: i64 = m.n("id")
@@ -400,12 +431,14 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
     if e.failed { foot.push("Couldn't update on Discord") }
     if m.has("queued_at") { foot.push("Queued ${std.num.max(1, ((iso(m.o("created_at")) - iso(m.o("queued_at"))) / 60.0).to_i64())} m by the rate limit") }
     if !e.solved.is_empty() { foot.push("Resolved the ticket as ${resolution_label(e.solved)}") }
+    if !way.bad.is_empty() { foot.push(way.bad.clone()) }
     if m.b("awaiting_choice") { foot.push("Waiting for the player to pick Same problem or Something new") }
     let files: view Vec<J> = m.l("attachment_ids")
     let text: str = m.o("content")
     if gone && !draft && text.trim().is_empty() && !files.is_empty() { text = count(files.len().to_i64(), "file", "files") }
     // Bare links to Discord's own pictures and videos show what they lead to. A message of only those has no bubble.
     let media: Vec<str> = if gone || draft { [] } else { media_of(text) }
+    let ties: Vec<Tie> = if gone || draft || auto { [] } else { ties_of(text) }
     if !media.is_empty() {
         let rest: str = text.clone()
         for m in media { rest = rest.replace(m, "") }
@@ -413,7 +446,8 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
         // The same file, kept by the backend, doesn't run out like Discord's link does.
         for f in files { let have: str = file_of(t, f.text).o("file_name"); media.retain() { (m: str) -> bool => media_name(m) != have } }
     }
-    if text.trim().is_empty() && files.is_empty() && media.is_empty() { text = "Empty message, no file on the ticket" }
+    if text.trim().is_empty() && !way.pics.is_empty() { text = way.bad.clone(); if !text.is_empty() { foot.clear() } }
+    else if text.trim().is_empty() && files.is_empty() && media.is_empty() { text = "Empty message, no file on the ticket" }
     let small_print: str = ""
     for f in foot { if !small_print.is_empty() { small_print.push(" · ") }; small_print.push(f) }
 
@@ -422,10 +456,13 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
     let most: f32 = if note { room } else { room * 0.87 }
     let time: str = hours(local(e.at))
     let y: f32 = u.y
-    // Swiped to either side, it's quoted in the box.
+    // Swiped to either side, it's answered.
     let x0: f32 = u.x
+    // What it answers, and what it says in English.
+    let answer: Option<(str, str)> = quoted(d, id, t, m)
+    let qh: f32 = if answer.is_some() { 25.0 * k } else { 0.0 }
     let sw: u64 = key_n("swipe:$id", n.to_u64())
-    let quotable: bool = !picking && !plain && !draft && (t.b("can_manage") || t.b("can_note"))
+    let quotable: bool = way.key.is_empty() && !picking && !plain && !draft && (t.b("can_manage") || t.b("can_note"))
     let slide: f32 = if quotable { u.slide(sw) } else { 0.0 }
     u.x += slide
     if !text.trim().is_empty() {
@@ -442,17 +479,23 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
         let cut: str = if !gone || draft { "" } else if contact { "Deleted by the player" } else { "Deleted" }
         let ch: f32 = if cut.is_empty() { 0.0 } else { 6.0 + 16.0 * k }
         if !cut.is_empty() { w = std.num.min(most, std.num.max(w, u.width(cut, 12.0, SEMI) + 49.0)) }
-        let h: f32 = 12.0 + 21.0 * k + u.blocks[b].h + gh + ch + fh + 11.0 + (if act { 50.0 } else { 0.0 })
+        if answer is .Some((who, said)) { w = std.num.min(most, std.num.max(w, u.width(who, 12.5, BOLD) + u.width(said, 12.5, REG) + 50.0)) }
+        let (english, tongue): (str, str) = d.in_english(id, m) ?? ("", "")
+        let en: u64 = if english.is_empty() { 0 } else { u.lay(key("en $english"), english, most - 30.0, 15.0, REG, false) }
+        let eh: f32 = if english.is_empty() { 0.0 } else { u.blocks[en].h + 17.0 + 20.0 * k }
+        if !english.is_empty() { w = std.num.min(most, std.num.max(w, std.num.max(u.blocks[en].w, u.width("From ${language_label(tongue)}", 12.0, SEMI) + 20.0) + 30.0)) }
+        let h: f32 = 12.0 + 21.0 * k + qh + u.blocks[b].h + eh + gh + ch + fh + 11.0 + (if act { 50.0 } else { 0.0 })
         u.y += h + 9.0
         if u.sees(y, h) {
             let x: f32 = if note { u.x + shift } else if ours { u.x + u.wide - w } else { u.x + shift }
-            let me: u64 = key_n("msg:$id", n.to_u64())
-            if !picking { if u.tap_hold(me, x, y, w, h) == 2 { u.sheet("message", "$id/$n") } }
-            let back: u32 = if m.b("to_agent") || draft { l.frost } else if note { l.note } else if contact { l.theirs } else if auto { l.card } else { l.mine }
+            let me: u64 = if way.key.is_empty() { key_n("msg:$id", n.to_u64()) } else { key(way.key) }
+            if !way.bad.is_empty() { u.unsent(way, me, x, y, w, h) }
+            else if way.key.is_empty() && !picking { if u.tap_hold(me, x, y, w, h) == 2 { u.sheet("message", "$id/$n") } }
+            let back: u32 = if !way.bad.is_empty() { l.bad } else if m.b("to_agent") || draft { l.frost } else if note { l.note } else if contact { l.theirs } else if auto { l.card } else { l.mine }
             let bl: f32 = if contact { 5.0 } else { 20.0 }
             let br: f32 = if ours && !note { 5.0 } else { 20.0 }
             if it { Canvas.corners(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 22.0, 22.0, br + 2.0, bl + 2.0, l.main) }
-            Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, back)
+            Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, if way.going { faint(back, 0.6) } else { back })
             if m.s("delivery") == "held" || !e.held.is_empty() { Canvas.frame(x, y, w, h, 20.0, 1.2, faint(l.on_note, 0.6)) }
             let gl: f32 = u.glow(me)
             if gl > 0.01 { Canvas.corners(x, y, w, h, 20.0, 20.0, br, bl, faint(l.ink, 0.07 * gl)) }
@@ -462,14 +505,28 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
             if mark is .Some(c) { Canvas.icon(c, tx, hy - 8.0, 16.0, ink); tx += 21.0 }
             let _ = u.line(title, tx, hy, w - 30.0 - u.width(time, 12.0, REG) - 10.0, 13.5, BOLD, ink)
             u.mid(time, x + w - 15.0, hy, 12.0, REG, RIGHT, l.dim)
-            if gone { u.crossed(b, x + 15.0, y + 12.0 + 21.0 * k, l.dim) } else { u.block(b, x + 15.0, y + 12.0 + 21.0 * k, LEFT, if m.s("delivery") == "dropped" || !e.held.is_empty() { l.dim } else if auto { faint(l.ink, 0.78) } else { l.ink }) }
-            let fy: f32 = y + 12.0 + 21.0 * k + u.blocks[b].h
+            // Beside the bubble, where nothing moves once it's gone.
+            if way.going { if note { Canvas.icon(I_CLOCK, x + w - 35.0 - u.width(time, 12.0, REG), hy - 6.5, 13.0, l.dim) } else { Canvas.icon(I_CLOCK, x - 21.0, y + h - 20.0, 14.0, l.dim) } }
+            let by0: f32 = y + 12.0 + 21.0 * k + qh
+            if answer is .Some((who, said)) {
+                u.quote_line(who, said, x + 15.0, y + 13.0 + 21.0 * k, w - 30.0, ink, l.dim)
+                if !plain && !picking && !who.is_empty() { if u.tap(key_n("to:$id", n.to_u64()), x + 8.0, y + 10.0 + 21.0 * k, w - 16.0, qh) { u.set("leap:$id", m.o("reply_to_id")); u.moving = true } }
+            }
+            if gone { u.crossed(b, x + 15.0, by0, l.dim) } else { u.block(b, x + 15.0, by0, LEFT, if m.s("delivery") == "dropped" || !e.held.is_empty() || way.going { l.dim } else if auto { faint(l.ink, 0.78) } else { l.ink }) }
+            let ey: f32 = by0 + u.blocks[b].h
+            if !english.is_empty() {
+                Canvas.rect(x + 15.0, ey + 8.0, w - 30.0, 1.0, 0.5, faint(l.ink, 0.14))
+                Canvas.icon(I_LANGUAGES, x + 15.0, ey + 15.0 + 8.0 * k - 7.0, 14.0, l.dim)
+                u.mid("From ${language_label(tongue)}", x + 35.0, ey + 15.0 + 8.0 * k, 12.0, SEMI, LEFT, l.dim)
+                u.block(en, x + 15.0, ey + 17.0 + 20.0 * k, LEFT, l.ink)
+            }
+            let fy: f32 = ey + eh
             if !words.is_empty() { u.block(g, x + 15.0, fy + 7.0, LEFT, l.on_frost) }
             if !cut.is_empty() {
                 Canvas.icon(I_TRASH_2, x + 15.0, fy + 6.0 + 8.0 * k - 6.5, 13.0, l.on_bad)
                 u.mid(cut, x + 33.0, fy + 6.0 + 8.0 * k, 12.0, SEMI, LEFT, l.on_bad)
             }
-            if !small_print.is_empty() { u.block(f, x + 15.0, fy + gh + ch + 5.0, LEFT, if note || draft { ink } else { l.dim }) }
+            if !small_print.is_empty() { u.block(f, x + 15.0, fy + gh + ch + 5.0, LEFT, if !way.bad.is_empty() { l.on_bad } else if note || draft { ink } else { l.dim }) }
             if act {
                 let bw: f32 = (w - 46.0) / 3.0
                 let by: f32 = y + h - 49.0
@@ -480,11 +537,18 @@ priv fn Ui.message(mut u: Ui, d: Data, t: J, e: Line, picking: bool, plain: bool
             }
         }
     }
+    else if answer is .Some((who, said)) {
+        let w: f32 = std.num.min(most, u.width(who, 12.5, BOLD) + u.width(said, 12.5, REG) + 20.0)
+        if u.sees(y, qh) { u.quote_line(who, said, if ours && !note { u.x + u.wide - w } else { u.x + shift }, y, w, l.main, l.dim) }
+        u.y += qh
+    }
+    for p in way.pics { u.phone_card(d, p, way, ours && !note) }
     for f in files { u.file_card(d, t, f.text, ours && !note, shift, !gone) }
     for m in media { u.media_card(d, t, m, ours && !note, shift) }
+    for q in ties { u.link_card(d, q, ours && !note, shift) }
     u.x = x0
     if quotable {
-        if u.swiped(sw, 0.0, y, u.w, u.y - y) { u.acts.push(.Do { what: "quote", id: "$id/$n" }) }
+        if u.swiped(sw, 0.0, y, u.w, u.y - y) { u.acts.push(.Do { what: "reply to", id: "$id/$n" }) }
         if slide != 0.0 { u.reply_mark(slide, y, u.y - 9.0) }
     }
     if picking && !note && !draft {
@@ -553,6 +617,8 @@ priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32, 
     if whole && (is_image(f) || film && f.n("size_bytes") <= FILM_SMALL) && !gone && f.s("ready") != "false" {
         let url: str = if film { "$FILM${file_path(id)}" } else { file_path(id) }
         let (pic, pw, ph, bad) = if u.sees(y - 900.0, 2100.0) { u.photo(d, url) } else { let r: (u64, f32, f32, bool) = (0, 0.0, 0.0, false); for p in d.photos { if p.url == url { r = (p.ref, p.w, p.h, p.bad) } }; r }
+        // One we just sent is still the phone's own until the backend's is here.
+        if pic == 0 && !bad { if d.twins.get_view(id) is .Some(own) { let (a, b, c, _) = u.photo(d, own.to_owned()); pic = a; pw = b; ph = c } }
         lost = d.photo_why(url)
         if !bad {
             let (w, h) = tile_size(u.wide - shift, pw, ph)
@@ -582,7 +648,7 @@ priv fn Ui.file_card(mut u: Ui, d: Data, t: J, id: str, ours: bool, shift: f32, 
     let crash: bool = f.s("kind") == "crash_report"
     u.disc(if film { I_PLAY } else if is_image(f) { I_IMAGE } else if crash { I_BUG } else { I_FILE_TEXT }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(if crash { BAD } else { INFO }), l.fore(if crash { BAD } else { INFO }))
     let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
-    let sub: str = if gone { if f.s("storage") == "discord_ref" { "No longer on Discord" } else { "Didn't come through" } } else if f.s("ready") == "false" { "Still being copied from Discord" } else if !lost.is_empty() { lost } else { "${if film { "Video" } else { match f.o("kind") { "log" => "Log", "crash_report" => "Crash report", "screenshot" => "Picture", _ => "File" } }} · ${size_text(f.n("size_bytes"))}${if f.b("redacted") { " · redacted" } else { "" }}" }
+    let sub: str = if gone { if f.s("storage") == "discord_ref" { "No longer on Discord" } else { "Didn't come through" } } else if f.s("ready") == "false" { "Still being copied from Discord" } else if !lost.is_empty() { lost } else { "${if film { "Video" } else { match f.o("kind") { "log" => "Log", "crash_report" => "Crash report", "screenshot" => "Picture", _ => "File" } }} · ${size_text(f.n("size_bytes"))}${if f.b("download_only") { " · unchecked" } else if f.b("redacted") { " · redacted" } else { "" }}" }
     let _ = u.line(sub, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
     if !gone { Canvas.icon(if is_text(f) || is_image(f) || film { I_CHEVRON_RIGHT } else { I_DOWNLOAD }, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim) }
 }
@@ -663,29 +729,54 @@ pub fn Ui.decide(mut u: Ui, id: str, what: str) {
     u.acts.push(.Send(Ask { key: "approval:$id", method: "PUT", path: "/link-approvals/$id", body: obj(["decision", quote(what)]), note: if what == "deny" { "Link denied. The reply goes out without it." } else { "Link approved" }, stale: ["/link-approvals", "/tickets", "/feed"] }))
 }
 
-/// A message of ours that the backend doesn't have yet.
-priv fn Ui.on_its_way(mut u: Ui, s: Sending, t: J) needs { Canvas } {
-    let l: Look = u.look
-    let note: bool = s.mode == "note" || s.mode == "whisper"
-    let most: f32 = if note { u.wide } else { u.wide * 0.87 }
-    let b: u64 = u.lay(key(s.text), s.text, most - 30.0, 15.0, REG, true)
-    let sub: str = if s.bad.is_empty() { if !s.id.is_empty() { "Sent" } else if s.pics.is_empty() { "Sending" } else { "Sending ${count(s.pics.len().to_i64(), "picture", "pictures")}" } } else { "Not sent. ${s.bad.replace("Try again.", "").trim()} Tap to send again, hold for more." }
-    let f: u64 = u.lay(key(sub), sub, most - 30.0, 11.5, MED, false)
-    let h: f32 = 12.0 + u.blocks[b].h + u.blocks[f].h + 16.0
-    let w: f32 = if note { most } else { std.num.max(u.blocks[b].w, u.blocks[f].w) + 30.0 }
+/// How far a message of ours is: its name in the list of those being sent, whether it's still going, what went
+/// wrong, and its pictures, which are still the phone's.
+pub struct Way { key: str, going: bool, bad: str, pics: Vec<str> }
+priv fn no_way() -> Way { Way { key: "", going: false, bad: "", pics: [] } }
+
+/// What we go by in a conversation, before a message of ours is there to tell.
+pub fn Data.own_name(d: Data) -> str {
+    let v: view J = d.doc("/me/public-name")
+    for k in ["public_name", "account_name"] { if !v.s(k).is_empty() { return v.o(k) } }
+    d.name().to_owned()
+}
+/// A message on its way as the backend will tell it.
+pub fn as_message(d: Data, s: Sending) -> J {
+    let b: J = parsed(s.body)
+    let m: J = json_obj()
+    m.set("id", json_num(0))
+    m.set("author_kind", json_say("staff"))
+    m.set("author_name", json_say(d.own_name()))
+    m.set("content", json_say(s.text))
+    for k in ["internal", "to_agent", "as_helper"] { m.set(k, json_flag(b.b(k))) }
+    if b.has("reply_to_id") { m.set("reply_to_id", json_num(b.n("reply_to_id"))) }
+    m
+}
+/// Looks like it will once it's there, so that nothing jumps when it is.
+priv fn Ui.on_its_way(mut u: Ui, d: Data, t: J, s: Sending, id: str) needs { Canvas } {
+    let e: Line = line_of(SAID, s.at, 0, 0)
+    e.k = key(s.text)
+    let bad: str = if s.bad.is_empty() { "" } else { "Not sent. ${s.bad.replace("Try again.", "").trim()} Tap to send again, hold for more." }
+    let going: bool = s.id.is_empty() && bad.is_empty()
+    u.message(d, t, as_message(d, s), e, Way { key: s.key.clone(), going, bad: move bad, pics: s.pics.clone() }, false, false, false, id)
+}
+priv fn Ui.unsent(mut u: Ui, way: Way, me: u64, x: f32, y: f32, w: f32, h: f32) {
+    let hit: u8 = u.tap_hold(me, x, y, w, h)
+    if hit == 1 { u.acts.push(.Do { what: "send again", id: way.key.clone() }) } else if hit == 2 { u.sheet("unsent", way.key) }
+}
+/// A picture that's being sent, in the place it will have.
+priv fn Ui.phone_card(mut u: Ui, d: Data, at: str, way: Way, ours: bool) needs { Canvas } {
     let y: f32 = u.y
+    let (pic, pw, ph, _) = u.photo(d, at)
+    let (w, h) = tile_size(u.wide, pw, ph)
     u.y += h + 9.0
     if !u.sees(y, h) { return }
-    let x: f32 = u.x + u.wide - w
-    let back: u32 = if !s.bad.is_empty() { l.bad } else if s.mode == "whisper" { l.frost } else if note { l.note } else { l.mine }
-    if !s.bad.is_empty() {
-        let hit: u8 = u.tap_hold(key(s.key), x, y, w, h)
-        if hit == 1 { u.acts.push(.Do { what: "send again", id: s.key.clone() }) } else if hit == 2 { u.sheet("unsent", s.key) }
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x }
+    if pic != 0 { Canvas.image(pic, x, y, w, h, 16.0) } else { Canvas.rect(x, y, w, h, 16.0, u.look.card) }
+    if way.going {
+        Canvas.rect(x, y, w, h, 16.0, faint(u.look.bg, 0.45))
+        u.spin(x + w / 2.0, y + h / 2.0, 9.0, 2.4, u.look.ink)
     }
-    Canvas.corners(x, y, w, h, 20.0, 20.0, if note { 20.0 } else { 5.0 }, 20.0, if s.id.is_empty() && s.bad.is_empty() { faint(back, 0.8) } else { back })
-    u.block(b, x + 15.0, y + 12.0, LEFT, l.ink)
-    u.block(f, x + 15.0, y + h - u.blocks[f].h - 10.0, LEFT, if s.bad.is_empty() { l.dim } else { l.on_bad })
-    let _ = t.kind
 }
 
 /// Frost at work: what it's doing, as it says so.
@@ -737,7 +828,12 @@ priv fn Ui.suggested(mut u: Ui, d: Data, t: J, id: str) needs { Canvas } {
         Canvas.frame(u.x, y, u.wide, h, 20.0, 1.0, l.edge)
         Canvas.icon(I_SPARKLES, u.x + 15.0, y + 12.0, 16.0, l.main)
         let _ = u.line("Suggested: ${s.s("macro_name")}${if s.b("resolves") { " · resolves" } else { "" }}", u.x + 37.0, y + 20.0, u.wide - 82.0, 13.5, BOLD, l.main)
-        if u.knob(key_s("sg.x", me), I_X, u.x + u.wide - 22.0, y + 20.0, 16.0, 17.0, 0, l.dim) { u.hide_tip(me); u.acts.push(.Keep) }
+        if u.knob(key_s("sg.x", me), I_X, u.x + u.wide - 22.0, y + 20.0, 16.0, 17.0, 0, l.dim) {
+            u.hide_tip(me)
+            u.acts.push(.Keep)
+            // For everyone, once the backend knows how. Here it's gone either way.
+            if d.can(P_MANAGE) { u.ask("sg:$me", "DELETE", "$path/${s.s("rule_id")}", "", "", "tip gone", path) }
+        }
         u.push_cut(u.x, y + 34.0 * l.font, u.wide, tall + 3.0)
         u.block(b, u.x + 15.0, y + 36.0 * l.font, LEFT, l.ink)
         u.pop_cut()

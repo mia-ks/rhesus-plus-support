@@ -11,6 +11,8 @@ pub const SHEET: u8 = 4
 pub const ZOOM: u8 = 5
 /// Follows a finger to either side and does something when let go far enough out.
 pub const SWIPE: u8 = 6
+/// Follows the finger from where it comes down, and nothing scrolls meanwhile.
+pub const GRIP: u8 = 7
 
 @derive(Copy) pub struct Spot { id: u64, kind: u8, x: f32, y: f32, w: f32, h: f32 }
 @derive(Copy) pub struct Cut { x: f32, y: f32, w: f32, h: f32 }
@@ -66,6 +68,8 @@ pub struct Finger {
     slide: f32
     far: bool
     swiped: u64
+    /// What has the finger to itself: a grip, or what a hold turned into one.
+    grab: u64
     // Two fingers on a picture: how far apart they were, and the picture's size and place.
     two: bool
     bx: f32
@@ -79,7 +83,7 @@ pub struct Finger {
 
 pub fn Finger.new() -> Finger {
     Finger { down: false, x: 0.0, y: 0.0, sx: 0.0, sy: 0.0, t: 0.0, moved: false, drag: 0, side: false, marks: [], hot: 0, hot_kind: 0, fire: 0, held: 0, at_x: 0.0, at_y: 0.0,
-        glow: 0.0, was: 0, fade: 0.0, swipe: 0, slide: 0.0, far: false, swiped: 0, two: false, bx: 0.0, by: 0.0, apart: 0.0, zoom: 1.0, zx: 0.0, zy: 0.0, pan: false }
+        glow: 0.0, was: 0, fade: 0.0, swipe: 0, slide: 0.0, far: false, swiped: 0, grab: 0, two: false, bx: 0.0, by: 0.0, apart: 0.0, zoom: 1.0, zx: 0.0, zy: 0.0, pan: false }
 }
 
 pub const SLOP: f32 = 9.0
@@ -159,13 +163,14 @@ pub fn Ui.touch(mut u: Ui, kind: u32, x: f32, y: f32, t: f64) {
         0 => u.finger_down(x, y, t),
         1 => u.finger_move(x, y, t),
         2 => u.finger_up(x, y, t),
-        3 => { u.f.down = false; u.f.was = u.f.hot; u.f.fade = u.f.glow; u.f.hot = 0; u.f.drag = 0; u.f.two = false; u.f.pan = false },
+        3 => { u.f.down = false; u.f.was = u.f.hot; u.f.fade = u.f.glow; u.f.hot = 0; u.f.drag = 0; u.f.grab = 0; u.f.two = false; u.f.pan = false },
         4 => {
             u.f.two = true
             u.f.bx = x; u.f.by = y
             u.f.apart = apart(u.f.x - x, u.f.y - y)
             u.f.hot = 0
             u.f.moved = true
+            u.f.grab = 0
             if u.f.drag == u.f.swipe { u.f.drag = 0 }
         },
         5 => { u.f.bx = x; u.f.by = y; u.pinch() },
@@ -198,6 +203,7 @@ priv fn Ui.finger_down(mut u: Ui, x: f32, y: f32, t: f64) {
     u.f.hot = 0
     u.f.pan = false
     u.f.swiped = 0
+    u.f.grab = 0
     u.f.marks.clear()
     u.f.marks.push(Mark { t, x, y })
     // The last one drawn is on top.
@@ -206,6 +212,7 @@ priv fn Ui.finger_down(mut u: Ui, x: f32, y: f32, t: f64) {
         i -= 1
         let s: Spot = u.spots[i]
         if !inside(s, x, y) || s.kind == SWIPE { continue }
+        if s.kind == GRIP { if u.f.hot == 0 { u.f.grab = s.id; u.f.moved = true }; break }
         if s.kind <= TAP_HOLD { if u.f.hot == 0 { u.f.hot = s.id; u.f.hot_kind = s.kind; u.f.glow = 0.0 } }
         else {
             // A finger on something that's still gliding stops it, and doesn't press what's under it.
@@ -224,6 +231,7 @@ priv fn Ui.finger_move(mut u: Ui, x: f32, y: f32, t: f64) {
     u.f.y = y
     if u.f.two { u.pinch(); return }
     if u.f.pan { u.f.zx += dx; u.f.zy += dy; return }
+    if u.f.grab != 0 { return }
     u.f.marks.push(Mark { t, x, y })
     if u.f.marks.len() > 24 { u.f.marks = u.f.marks.slice(12, u.f.marks.len()) }
     if u.f.drag == 0 && (!u.f.moved || u.f.hot == 0) {
@@ -283,6 +291,7 @@ priv fn Ui.finger_up(mut u: Ui, x: f32, y: f32, t: f64) {
     u.f.down = false
     u.f.two = false
     u.f.pan = false
+    u.f.grab = 0
     u.f.at_x = x
     u.f.at_y = y
     if u.f.hot != 0 && !u.f.moved {

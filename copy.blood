@@ -53,7 +53,7 @@ pub fn resolution_hint(s: str) -> str {
         "self_resolved" => "The player fixed it before we helped.",
         "duplicate" => "Set by a merge.",
         "known_issue" => "Set by an incident fix.",
-        "bug_filed" => "Our bug, linked to a filed GitHub issue.",
+        "bug_filed" => "Our bug, linked to a filed GitHub issue. The ticket stays on hold until the fix ships.",
         "no_reply" => "The player stopped answering.",
         "wont_fix" => "Not something we'll change.",
         "not_support" => "Business requests, suggestions and other non-support asks.",
@@ -121,7 +121,7 @@ pub fn notify_label(s: str) -> str {
 
 pub const LANGUAGES: [str; 8] = ["en", "de", "es", "fr", "pl", "pt", "tr", "ru"]
 pub fn language_label(s: str) -> str {
-    match s { "" => "Unknown", "en" => "English", "de" => "German", "es" => "Spanish", "fr" => "French", "pl" => "Polish", "pt" => "Portuguese", "tr" => "Turkish", "ru" => "Russian", _ => s.clone() }
+    match s { "" => "Unknown", "en" => "English", "de" => "German", "es" => "Spanish", "fr" => "French", "pl" => "Polish", "pt" => "Portuguese", "tr" => "Turkish", "ru" => "Russian", "it" => "Italian", "nl" => "Dutch", "uk" => "Ukrainian", "ar" => "Arabic", "hi" => "Hindi", "id" => "Indonesian", "vi" => "Vietnamese", "zh" => "Chinese", "ja" => "Japanese", "ko" => "Korean", "cs" => "Czech", "sv" => "Swedish", "da" => "Danish", "fi" => "Finnish", "no" => "Norwegian", "hu" => "Hungarian", "ro" => "Romanian", "el" => "Greek", "he" => "Hebrew", "th" => "Thai", _ => s.clone() }
 }
 
 pub fn priority_label(n: i64) -> str { if n > 0 { "High" } else { "Normal" } }
@@ -155,14 +155,16 @@ pub fn trouble(status: i64, code: str, message: str) -> str {
         "issue_gone" => "This issue was deleted or moved out of Polyfrost, so tickets can't link to it.",
         "shared_host" => "Anyone can post on this site, or it's a link shortener, so it can't be always allowed.",
         "not_owner" => "Someone else owns this ticket.",
-        "agent_owner" => "Frost owns this ticket. Take it over or whisper instead.",
+        "agent_owner" => "Frost owns this ticket. Take it over, reply as helper or whisper instead.",
+        "reply_target" => "The message this answers is gone. Hold it to put it back in the box.",
         "wrong_kind" => "This item is answered from the issue, not with Done.",
         "done" => "Someone already marked this done.",
         "agent_paused" => "The agent is paused right now.",
         "turn_stale" => "Frost's turn ended before this went through.",
         "too_big" => "That image is over 8 MB.",
         "wrong_type" => "That file isn't a PNG, JPEG, GIF or WebP image.",
-        "too_many_images" => "A message can have up to 4 images.",
+        "too_many_images" => "A message can have up to 10 images.",
+        "images_too_big" => "The images in one reply can be at most 24 MB together. Send some of them in another reply.",
         "image_missing" => "An image expired before it was sent. Add it again.",
         _ => "",
     }

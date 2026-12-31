@@ -155,8 +155,12 @@ pub fn build_state(b: J) -> str {
 // ── reading a file ──────────────────────────────────────────────────────────────────────────
 
 /// A file wrapped to the width of the screen. `rows`: from, to, and the line's number if it starts one.
-pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64, mark: u64 }
-pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0, mark: 0 } }
+pub struct Reader { path: str, rev: u64, cols: u64, rows: Vec<(u64, u64, u64)>, find: str, hits: Vec<u64>, at: u64, mark: u64, pick: Pick }
+/// What's marked to copy, from `a` to `b`. While a finger moves an end, `keep_a` to `keep_b` stays in it, and
+/// `dx`, `dy` are from the finger to the text it moves along. `seen` is the last frame it was drawn in.
+@derive(Copy) pub struct Pick { on: bool, a: u64, b: u64, keep_a: u64, keep_b: u64, grip: u64, dx: f32, dy: f32, seen: u64 }
+pub fn no_pick() -> Pick { Pick { on: false, a: 0, b: 0, keep_a: 0, keep_b: 0, grip: 0, dx: 0.0, dy: 0.0, seen: 0 } }
+pub fn no_reader() -> Reader { Reader { path: "", rev: 0, cols: 0, rows: [], find: "", hits: [], at: 0, mark: 0, pick: no_pick() } }
 
 /// Where to break a row that could go from `a` to `b`: after a space, or inside a path or a class name if that
 /// would leave half the row empty.
@@ -223,6 +227,61 @@ priv fn find_rows(s: str, rows: Vec<(u64, u64, u64)>, what: str) -> Vec<u64> {
     }
     out
 }
+/// How many columns the text from `a` to `b` takes.
+fn cols_of(s: str, a: u64, b: u64) -> u64 {
+    let n: u64 = 0
+    for i in a..b { let c: u8 = s.byte(i); if c == 9 { n += 4 } else if c < 128 || c >= 192 { n += 1 } }
+    n
+}
+/// The character of a row that column `col` is in, or the one that starts nearest to it.
+fn char_at(s: str, a: u64, b: u64, col: f32, near: bool) -> u64 {
+    let x: f32 = 0.0
+    let i: u64 = a
+    while i < b {
+        let w: f32 = if s.byte(i) == 9 { 4.0 } else { 1.0 }
+        if col < x + (if near { w / 2.0 } else { w }) { return i }
+        x += w
+        i += 1
+        while i < b && s.byte(i) >= 128 && s.byte(i) < 192 { i += 1 }
+    }
+    b
+}
+priv fn word_part(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 128 || c == 95 || c == 36 || c == 45 || c == 46 || c == 47 }
+priv fn blank(c: u8) -> bool { c == 32 || c == 9 || c == 13 || c == 10 }
+/// The word around a character of a row: a class with its package or a path is one. Beside the text it's the
+/// nearest one, and nothing in an empty row.
+fn word_at(s: str, a: u64, b: u64, i: u64) -> (u64, u64) {
+    let p: u64 = std.num.min(i, b)
+    while p > a && (p == b || blank(s.byte(p))) { p -= 1 }
+    while p < b && blank(s.byte(p)) { p += 1 }
+    if p >= b { return (a, a) }
+    p = s.floor_char_boundary(p)
+    if !word_part(s.byte(p)) { return (p, p + 1) }
+    let (x, y): (u64, u64) = (p, p)
+    // Over the row's ends, where a long one was only broken to fit.
+    while x > 0 && word_part(s.byte(x - 1)) { x -= 1 }
+    while y < s.len() && word_part(s.byte(y)) { y += 1 }
+    // The full stop of a sentence, or the slash before a word, isn't part of it.
+    let sign: Vec<u8> = [45, 46, 47]
+    while x < p && sign.contains(s.byte(x)) { x += 1 }
+    while y > p + 1 && sign.contains(s.byte(y - 1)) { y -= 1 }
+    (x, y)
+}
+/// The whole lines a piece of the text is in.
+fn whole_lines(s: str, a: u64, b: u64) -> (u64, u64) {
+    let (x, y): (u64, u64) = (a, b)
+    while x > 0 && s.byte(x - 1) != 10 { x -= 1 }
+    while y < s.len() && s.byte(y) != 10 { y += 1 }
+    if y > x && s.byte(y - 1) == 13 { y -= 1 }
+    (x, y)
+}
+/// The row a character is in. At a row's end it's that row, not the next.
+fn row_of(rows: Vec<(u64, u64, u64)>, i: u64, end: bool) -> u64 {
+    let (lo, hi): (u64, u64) = (0, rows.len())
+    while hi - lo > 1 { let m: u64 = (lo + hi) / 2; if rows[m].0 < i || rows[m].0 == i && !end { lo = m } else { hi = m } }
+    lo
+}
+
 priv fn row_ink(l: Look, s: str) -> u32 {
     if s.contains("ERROR") || s.contains("FATAL") || s.contains("Exception") || s.contains("Caused by") { return l.on_bad }
     if s.contains("WARN") { return l.on_note }
@@ -256,7 +315,8 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     if d.find(path) is .Some(i) { rev = d.docs[i].rev }
     let s: view str = d.doc(path).text
     let k: Reader = std.mem.replace(mut u.reader, no_reader())
-    if k.path != path || k.rev != rev || k.cols != cols { k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0, mark: 0 } }
+    if k.path != path || k.rev != rev || k.cols != cols { let same: bool = k.path == path && k.rev == rev; let was: Pick = k.pick; k = Reader { path: path.clone(), rev, cols, rows: cut_rows(s, cols), find: "", hits: [], at: 0, mark: 0, pick: if same { was } else { no_pick() } } }
+    if k.pick.on && u.frame - k.pick.seen > 2 { k.pick = no_pick() }
     let word: str = u.get("rd.find").trim()
     let lead: f32 = 16.5 * l.font
     let jump: bool = false
@@ -296,6 +356,7 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     Canvas.rect(0.0, u.from - 4.0, u.w, u.h - u.from + 4.0, 0.0, l.low)
     u.page = p.key
     let top: f32 = u.roll(p.key, ROLL, 0.0, u.from, u.w, foot - u.from)
+    u.pick_text(mut k, s, p.key, top, foot, gut, cw, lead)
     let first: u64 = std.num.max(0.0, (u.from - top) / lead).to_u64()
     let last: u64 = std.num.min(k.rows.len(), first + ((foot - u.from) / lead).to_u64() + 2)
     let hit: u64 = 0
@@ -318,13 +379,97 @@ pub fn page_file(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if lit { Canvas.rect(0.0, y, u.w, lead, 0.0, l.pick) }
         if hit < k.hits.len() && k.hits[hit] == i { Canvas.rect(gut - 4.0, y, u.w - gut, lead, 4.0, if k.hits[k.at] == i { l.pick } else { l.note }); hit += 1 }
         if n > 0 { u.mid("$n", gut - 10.0, y + lead / 2.0, 9.0, MONO_, RIGHT, faint(l.dim, 0.7)) }
+        if k.pick.on && k.pick.a <= b && k.pick.b > a && (k.pick.a < b || a == b) {
+            let x0: f32 = gut + cols_of(s, a, std.num.max(a, k.pick.a)).to_f32() * cw
+            // A line that's marked to its end is marked a little further, as what follows it is too.
+            let x1: f32 = gut + cols_of(s, a, std.num.min(b, k.pick.b)).to_f32() * cw + (if k.pick.b > b { cw * 0.6 } else { 0.0 })
+            Canvas.rect(x0, y, x1 - x0, lead, 2.0, faint(l.main, 0.34))
+        }
         let bit: str = s[a..b].clone()
         let one: str = bit.replace("\t", "    ")
         u.mid(one, gut, y + lead / 2.0, size, MONO_, LEFT, ink)
     }
-    u.unroll(p.key, k.rows.len().to_f32() * lead + 40.0)
+    u.pick_ends(k, s, p.key, top, gut, cw, lead)
+    u.unroll(p.key, k.rows.len().to_f32() * lead + (if k.pick.on { 100.0 } else { 40.0 }))
+    u.pick_bar(mut k, s, foot)
     u.page = 0
     u.reader = move k
+}
+
+/// Marks text: a hold takes the word under the finger, which can go on to more, and either end can be moved after.
+priv fn Ui.pick_text(mut u: Ui, mut k: Reader, s: str, page: u64, top: f32, foot: f32, gut: f32, cw: f32, lead: f32) {
+    if k.rows.is_empty() { return }
+    let me: u64 = key_n("rd.text", page)
+    let hit: u8 = u.tap_hold(me, 0.0, u.from, u.w, foot - u.from)
+    let far: f32 = (k.rows.len() - 1).to_f32()
+    if hit == 1 { k.pick = no_pick() }
+    if hit == 2 {
+        let (a, b, _) = k.rows[std.num.clamp((u.f.y - top) / lead, 0.0, far).to_u64()]
+        let (x, y) = word_at(s, a, b, char_at(s, a, b, (u.f.x - gut) / cw, false))
+        if x == y { k.pick = no_pick() }
+        else {
+            k.pick = Pick { on: true, a: x, b: y, keep_a: x, keep_b: y, grip: me, dx: 0.0, dy: 0.0, seen: u.frame }
+            // Let go before this frame, there's no finger to follow.
+            if u.f.down { u.f.grab = me }
+        }
+    }
+    if !k.pick.on { return }
+    k.pick.seen = u.frame
+    let ends: [u64; 2] = [key_n("rd.start", page), key_n("rd.end", page)]
+    if u.f.down && u.f.grab != 0 && (u.f.grab == ends[0] || u.f.grab == ends[1]) && k.pick.grip != u.f.grab {
+        // The end that isn't held stays.
+        let start: bool = u.f.grab == ends[0]
+        let at: u64 = if start { k.pick.a } else { k.pick.b }
+        let r: u64 = row_of(k.rows, at, !start)
+        k.pick.keep_a = if start { k.pick.b } else { k.pick.a }
+        k.pick.keep_b = k.pick.keep_a
+        k.pick.dx = gut + cols_of(s, k.rows[r].0, at).to_f32() * cw - u.f.sx
+        k.pick.dy = top + (r.to_f32() + 0.5) * lead - u.f.sy
+        k.pick.grip = u.f.grab
+    }
+    if !u.f.down || u.f.grab == 0 || u.f.grab != k.pick.grip { k.pick.grip = 0; return }
+    // At the top and the bottom the text comes along.
+    let push: f32 = if u.f.y < u.from + 46.0 { u.f.y - u.from - 46.0 } else if u.f.y > foot - 70.0 { u.f.y - foot + 70.0 } else { 0.0 }
+    if push != 0.0 && std.f32.abs(u.f.y - u.f.sy) > SLOP {
+        let i: u64 = u.roll_of(page)
+        u.rolls[i].pos = std.num.clamp(u.rolls[i].pos + std.num.clamp(push, -70.0, 70.0) * 11.0 * u.dt, 0.0, u.rolls[i].max)
+        u.moving = true
+    }
+    // A finger that only held on hasn't asked for more than the word.
+    if k.pick.grip == me && std.f32.abs(u.f.x - u.f.sx) < SLOP && std.f32.abs(u.f.y - u.f.sy) < SLOP { return }
+    let (a, b, _) = k.rows[std.num.clamp((u.f.y + k.pick.dy - top) / lead, 0.0, far).to_u64()]
+    let to: u64 = char_at(s, a, b, (u.f.x + k.pick.dx - gut) / cw, true)
+    let (x, y): (u64, u64) = (std.num.min(to, k.pick.keep_a), std.num.max(to, k.pick.keep_b))
+    if x < y { k.pick.a = x; k.pick.b = y }
+}
+/// The two ends of what's marked, to take hold of.
+priv fn Ui.pick_ends(mut u: Ui, k: Reader, s: str, page: u64, top: f32, gut: f32, cw: f32, lead: f32) needs { Canvas } {
+    if !k.pick.on || k.rows.is_empty() { return }
+    let c: u32 = u.look.main
+    for (name, at, end) in [("rd.start", k.pick.a, false), ("rd.end", k.pick.b, true)] {
+        let r: u64 = row_of(k.rows, at, end)
+        let x: f32 = gut + cols_of(s, k.rows[r].0, std.num.min(at, k.rows[r].1)).to_f32() * cw
+        let y: f32 = top + (r + 1).to_f32() * lead
+        if !u.sees(y - lead, lead + 24.0) { continue }
+        Canvas.rect(x - 1.0, y - lead, 2.0, lead + 2.0, 1.0, c)
+        // Round but for the corner at the text, to the outside of it.
+        if end { Canvas.corners(x - 1.0, y, 19.0, 19.0, 0.0, 9.5, 9.5, 9.5, c) } else { Canvas.corners(x - 18.0, y, 19.0, 19.0, 9.5, 0.0, 9.5, 9.5, c) }
+        u.spot(key_n(name, page), GRIP, if end { x - 9.0 } else { x - 35.0 }, y - 6.0, 44.0, 40.0)
+    }
+}
+priv fn Ui.pick_bar(mut u: Ui, mut k: Reader, s: str, foot: f32) needs { Canvas } {
+    if !k.pick.on || u.f.down && u.f.grab != 0 { return }
+    let l: Look = u.look
+    let (w, h): (f32, f32) = (std.num.min(u.w - 32.0, 312.0), 58.0)
+    let (x, y): (f32, f32) = ((u.w - w) / 2.0, foot - h - 14.0)
+    let _ = u.tap(key("rd.bar"), x, y, w, h)
+    Canvas.rect(x, y, w, h, h / 2.0, l.card)
+    Canvas.frame(x, y, w, h, h / 2.0, 1.0, faint(l.ink, 0.12))
+    let bw: f32 = (w - 24.0 - 44.0) / 2.0
+    if u.button(key("rd.copy"), "Copy", .Some(I_COPY), x + 8.0, y + 8.0, bw, 42.0, FILLED, false) { u.acts.push(.Copy(s[k.pick.a..k.pick.b].clone())); k.pick = no_pick(); return }
+    let (a, b) = whole_lines(s, k.pick.a, k.pick.b)
+    if u.button(key("rd.line.all"), "Whole line", .None, x + 16.0 + bw, y + 8.0, bw, 42.0, if a == k.pick.a && b == k.pick.b { OFF } else { TONAL }, false) { k.pick.a = a; k.pick.b = b }
+    if u.knob(key("rd.none"), I_X, x + w - 28.0, y + h / 2.0, 20.0, 19.0, 0, l.dim) { k.pick = no_pick() }
 }
 
 pub fn sheet_share_file(mut u: Ui, d: Data, at: str) needs { Canvas } {
@@ -376,11 +521,11 @@ pub fn draw_picture(mut u: Ui, d: Data, s: Layer) needs { Canvas } {
 
 // ── adding pictures ─────────────────────────────────────────────────────────────────────────
 
-/// The phone's newest pictures, up to four of them picked for the next message.
+/// The phone's newest pictures, up to ten of them picked for the next message.
 pub fn sheet_attach(mut u: Ui, d: Data, id: str) needs { Canvas } {
     let l: Look = u.look
     let n: u64 = u.picked(id)
-    u.sheet_title("Add pictures", if n == 0 { "Up to 4, sent with your next message." } else { "$n of 4 picked" })
+    u.sheet_title("Add pictures", if n == 0 { "Up to $PICS_MOST, sent with your next message." } else { "$n of $PICS_MOST picked" })
     if !u.waits(d, PHONE_PICTURES, 20.0, 2, 90.0) { return }
     let v: view J = d.doc(PHONE_PICTURES)
     if !v.b("allowed") {

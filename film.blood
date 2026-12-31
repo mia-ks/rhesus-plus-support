@@ -40,6 +40,7 @@ pub const FILM: str = "film:"
 pub const FILM_SMALL: i64 = 25_000_000
 
 pub fn is_video(f: J) -> bool {
+    if f.b("download_only") { return false }
     if f.s("content_type").starts_with("video/") { return true }
     is_film_name(f.o("file_name"))
 }

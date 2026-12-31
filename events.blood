@@ -41,6 +41,15 @@ priv fn joined(names: view Vec<J>) -> str {
     out
 }
 
+/// The GitHub issue an event is about, as a link. Older events only have its number with the backend.
+pub fn event_link(t: J, e: J) -> str {
+    let k: str = if e.s("kind") == "issue" { "data" } else { "data.linked_issue" }
+    if e.s("$k.url").starts_with("https://github.com/") { return e.o("$k.url") }
+    if e.has("$k.repo") && e.n("$k.number") > 0 { return "https://github.com/${e.s("$k.repo")}/issues/${e.n("$k.number")}" }
+    if e.has("$k.issue_id") { for x in t.l("issues") { if x.s("id") == e.s("$k.issue_id") { return x.o("url") } } }
+    ""
+}
+
 /// One event as a line of text, or nothing when staff needn't see it.
 pub fn tell_event(d: Data, t: J, e: J, now: f64) -> Option<Told> needs { Canvas } {
     let v: J = match e.at("data") { .Some(x) => x.to_owned(), .None => json_obj() }
@@ -79,6 +88,9 @@ pub fn tell_event(d: Data, t: J, e: J, now: f64) -> Option<Told> needs { Canvas 
                 "same_problem" => return told(I_ROTATE_CCW, "Reopened by the player: same problem"),
                 "reply" => { if to == "pending" { return .None }; return told(I_CIRCLE_DOT, "Moved to ${status_label(to)} after a reply") },
                 "greeting_only" => return told(I_CLOCK, "Only a greeting so far, so the ticket waits on the player"),
+                "waiting_fix" => return told(I_CIRCLE_DOT, if known { "$who put this on hold until the fix ships" } else { "On hold until the fix ships" }),
+                "fix_shipped" => return told(I_ROCKET, "The fix is out. The player was asked if it works."),
+                "unanswered" => return told(I_ROTATE_CCW, "Reopened: the player's last message has no answer"),
                 "issue_draft" => return told(I_CIRCLE_DOT, "On hold while the issue draft waits"),
                 "player_solved" | "solve_check_no_turn" | "solve_check_takeover" => return told(I_CIRCLE_CHECK, "The player pressed Solved${if as_.is_empty() { "" } else { " · Resolved as ${resolution_label(as_)}" }}"),
                 "auto_close" => return told(I_CIRCLE_X, "Closed automatically"),
@@ -96,6 +108,7 @@ pub fn tell_event(d: Data, t: J, e: J, now: f64) -> Option<Told> needs { Canvas 
         },
         "claim" => told(I_HAND, if v.b("auto") { "$who claimed this ticket by replying" } else { "$who claimed this ticket" }),
         "release" => told(I_HAND, "$who released this ticket. It's up for grabs."),
+        "release_warning" => told(I_CLOCK, if v.b("assigned") { "The player is still waiting for the owner's reply" } else if v.has("releases_at") { "The player is still waiting. The claim ends at ${hours(local(iso(v.o("releases_at"))))}." } else { "The player is still waiting. The claim ends soon." }),
         "auto_release" => told(I_HAND, "Released after 36 h with no reply from the owner. It's up for grabs."),
         "away_release" => told(I_HAND, "Released because the owner is away"),
         "handover_request" => told(I_ARROW_DOWN_UP, "$who asked ${d.person(v.n("owner_id"), "the owner")} to hand this over"),
@@ -180,7 +193,7 @@ pub fn tell_event(d: Data, t: J, e: J, now: f64) -> Option<Told> needs { Canvas 
         },
         "rule" => {
             let as_: str = if v.b("resolved") && !v.s("resolved_as").is_empty() { " and resolved the ticket as ${resolution_label(v.o("resolved_as"))}" } else { "" }
-            told(I_SPARKLES, match v.o("outcome") { "suggested" => "$rule suggested a reply. It wasn't sent.", "sent" => "$rule sent an automatic reply$as_", "accepted" => "$who sent a reply that ${small(rule)} suggested$as_", _ => if as_.is_empty() { "$rule changed this ticket" } else { "$rule${as_[4..]}" } })
+            told(I_SPARKLES, match v.o("outcome") { "suggested" => "$rule suggested a reply. It wasn't sent.", "sent" => "$rule sent an automatic reply$as_", "dismissed" => "$who dismissed a suggested reply", "accepted" => "$who sent a reply that ${small(rule)} suggested$as_", _ => if as_.is_empty() { "$rule changed this ticket" } else { "$rule${as_[4..]}" } })
         },
         "language" => told(I_GLOBE, if v.s("by") == "discord_locale" { "Language set to ${language_label(to)} from the player's Discord language" } else { "$by set the language to ${language_label(to)}" }),
         "choice" => {

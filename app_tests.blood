@@ -93,6 +93,9 @@ fn t_serve(mut a: App, mut r: Mock) {
                     while cut < p.len() && p.byte(cut) != 63 { cut += 1 }
                     let (status, body) = r.answer(p[..cut])
                     a.answered(id, status, "", "", "", body)
+                } else if parts[1].ends_with("/translations") || parts[1].ends_with("/notes") {
+                    let (status, body) = r.answer(parts[1]["${a.server}/v1/admin/support".len()..])
+                    a.answered(id, status, "", "", "", body)
                 } else if !parts[1].starts_with("${a.server}/v1/admin") {
                     let (cookie, body) = r.sign_answer(parts[1])
                     a.answered(id, if r.dice.roll(8) == 0 { 400 } else { 200 }, cookie, "", "", body)
@@ -600,15 +603,18 @@ test "swiping a message" {
                 assert a.ui.get(box_) == ""
                 a.ui.set("mode:$id", "reply")
                 if !t_swipe(mut a, mut r, sw, if inside { 90.0 } else { -90.0 }) { continue }
-                let first: str = ""
-                for l in m.o("content").lines() { first = l.clone(); break }
-                assert a.ui.get(box_).starts_with("> $first")
+                assert a.ui.get(box_).is_empty()
+                assert a.ui.get("to:$id") == m.s("id")
+                assert a.ui.answers(a.d.ticket(id), id, mode_of(a.ui, a.d, a.d.ticket(id), id)) == m.s("id")
+                // Never a note in what the player gets.
+                if inside { assert a.ui.answers(a.d.ticket(id), id, "reply").is_empty() }
                 assert a.ui.focus == box_
                 assert mode_of(a.ui, a.d, a.d.ticket(id), id) == (if inside { "note" } else { "reply" })
                 assert a.ui.f.slide == 0.0
                 if inside { noted += 1 } else { said += 1 }
                 t_put_away(mut a, mut r)
                 a.write(box_, "")
+                a.ui.set("to:$id", "")
                 for i in 0..4 { t_step(mut a, mut r, 0.1) }
             }
             // Up and down still scrolls, over messages too.
@@ -665,7 +671,7 @@ test "a ticket is read once it's opened" {
     }
 }
 
-fn t_doc(mut a: App, path: str, s: str) { let i: u64 = match a.d.find(path) { .Some(i) => i, .None => { a.d.docs.push(new_doc(path, 0)); a.d.docs.len() - 1 } }; a.d.docs[i].v = parsed(s); a.d.docs[i].at = 1.0 }
+fn t_doc(mut a: App, path: str, s: str) { let i: u64 = match a.d.find(path) { .Some(i) => i, .None => { a.d.docs.push(new_doc(path, 0)); a.d.docs.len() - 1 } }; a.d.docs[i].v = parsed(s); a.d.docs[i].at = 1.0; a.d.docs[i].status = 200 }
 
 test "dots" {
     provide { std.sys.Host, Canvas.Blank } {
@@ -769,5 +775,420 @@ test "a conversation stays still while it loads" {
         for i in 0..60 { t_frame(mut a, mut r, mut held) }
         assert a.ui.y0 < was - 30.0
         assert std.f32.abs(a.ui.from - a.ui.y0 - a.ui.rolls[k].max) < 1.0
+    }
+}
+
+/// What was asked of the backend that starts and ends like this, and with which body. The rest is thrown away.
+fn t_bodies(mut a: App, method: str, end: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a.out { match x { .Http { id: _, wait_ms: _, parts } => { if parts[0] == method && parts[1].ends_with(end) { out.push(parts[2].clone()) } }, _ => {} } }
+    out
+}
+/// Draws frames and counts the requests that end like this while everything is answered.
+fn t_count(mut a: App, mut r: Mock, n: u64, dt: f64, end: str) -> u64 needs { Canvas } {
+    let c: u64 = 0
+    for i in 0..n {
+        let t: f64 = a.mono() + dt
+        a.clock(t, 1798642800.0 + t)
+        a.tick()
+        a.draw(t)
+        c += t_bodies(mut a, "POST", end).len()
+        t_serve(mut a, mut r)
+    }
+    c
+}
+const T_ABROAD: str = "4cdd2055-930d-4eaf-94f4-733f3e7d1bfb"
+
+test "answering one message" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = T_ABROAD.clone()
+        a.go("ticket", id)
+        for i in 0..8 { t_step(mut a, mut r, 0.1) }
+        let path: str = ticket_path(id, "/messages")
+        // A reply that names the player's message, and the next one that doesn't.
+        a.act("reply to", "$id/605")
+        t_step(mut a, mut r, 0.1)
+        a.write("say:$id", "Try this")
+        a.out.clear()
+        a.really_say(id, "reply", false, "")
+        let sent: Vec<str> = t_bodies(mut a, "POST", path)
+        assert sent.len() == 1
+        assert parsed(sent[0]).n("reply_to_id") == 605
+        assert parsed(sent[0]).s("content") == "Try this"
+        assert a.ui.get("to:$id").is_empty()
+        // Taken back, it still names it.
+        let k: str = a.d.sending[0].key.clone()
+        a.act("take back", k)
+        assert a.ui.get("to:$id") == "605" && a.ui.get("say:$id") == "Try this"
+        a.act("empty box", id)
+        assert a.ui.get("to:$id").is_empty()
+        a.write("say:$id", "Next")
+        a.out.clear()
+        a.really_say(id, "reply", false, "")
+        assert parsed(t_bodies(mut a, "POST", path)[0]).at("reply_to_id").is_none()
+        // Written as an answer to a note, then sent to the player after all: the note isn't named.
+        a.act("reply to", "$id/603")
+        assert a.ui.get("mode:$id") == "note" && a.ui.get("to:$id") == "603"
+        a.write("say:$id", "For the player")
+        a.out.clear()
+        a.really_say(id, "reply", false, "")
+        assert parsed(t_bodies(mut a, "POST", path)[0]).at("reply_to_id").is_none()
+        a.ui.set("mode:$id", "reply")
+        // The backend from before answers, and a deleted message: quoted as text.
+        let i: u64 = a.d.find(ticket_path(id, "")) ?? 0
+        a.write("say:$id", "")
+        let s: str = a.d.docs[i].v.write()
+        a.d.docs[i].v = parsed(s.replace("\"reply_to_id\":605,", "").replace("\"reply_to_id\":606,", "").replace("\"reply_to_id\":1,", "").replace("\"reply_to_id\":null,", ""))
+        a.act("reply to", "$id/605")
+        assert a.ui.get("to:$id").is_empty()
+        assert a.ui.get("say:$id").starts_with("> Ya ")
+        assert quoted(a.d, "", parsed(s), message_of(parsed(s), "606")).is_some()
+        assert quoted(a.d, "", parsed(s), message_of(parsed(s), "605")).is_none()
+    }
+}
+
+test "going to the answered message" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = T_ABROAD.clone()
+        a.go("ticket", id)
+        for i in 0..20 { t_step(mut a, mut r, 0.1) }
+        a.ui.set("leap:$id", "604")
+        for i in 0..60 { t_step(mut a, mut r, 0.02) }
+        assert a.ui.moor.lit == 604
+        assert a.ui.get("leap:$id").is_empty()
+        for m in a.ui.moor.marks { if m.id == 604 { assert a.ui.y0 + m.top >= a.ui.from - 1.0 && a.ui.y0 + m.top < a.ui.till } }
+        // One that isn't there: nothing happens, but nothing hangs either.
+        a.ui.set("leap:$id", "1")
+        for i in 0..4 { t_step(mut a, mut r, 0.1) }
+        assert a.ui.get("leap:$id").is_empty()
+    }
+}
+
+test "translations" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = T_ABROAD.clone()
+        let p: str = words_path(id)
+        let whole: str = r.answer(p).1
+        // First one of them, with more on the way.
+        r.all.set(p, json_say("{\"translations\":[{\"message_id\":604,\"source_language\":\"es\",\"content\":\"Hi\"}],\"pending\":true}"))
+        a.go("ticket", id)
+        assert t_count(mut a, mut r, 20, 0.1, p) == 1
+        assert a.d.in_english(id, message_of(a.d.ticket(id), "604")) is .Some
+        assert a.d.in_english(id, message_of(a.d.ticket(id), "607")) is .None
+        let (m, y): (i64, f32) = t_lowest(a)
+        assert m != 0
+        r.all.set(p, json_say(whole))
+        // It's looked at again by itself, and what's on the screen stays there.
+        assert t_count(mut a, mut r, 60, 0.1, p) == 1
+        assert a.d.in_english(id, message_of(a.d.ticket(id), "607")) is .Some
+        assert std.f32.abs(t_where(a, m) - y) < 1.0
+        // Then no more, also when the ticket changed but nobody wrote.
+        a.d.spoil(ticket_path(id, ""))
+        assert t_count(mut a, mut r, 40, 0.5, p) == 0
+        let i: u64 = a.d.find(ticket_path(id, "")) ?? 0
+        let s: str = r.answer(ticket_path(id, "")).1.replace("\"id\": 609", "\"id\": 612")
+        r.all.set(ticket_path(id, ""), json_say(s))
+        a.d.docs[i].stale = true
+        assert t_count(mut a, mut r, 10, 0.1, p) == 1
+        // A note is never taken for something to translate.
+        assert a.d.in_english(id, message_of(a.d.ticket(id), "603")) is .None
+    }
+}
+
+test "a backend without the new things" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = T_ABROAD.clone()
+        r.all.set(words_path(id), json_nil())
+        for i in 0..r.all.keys.len() { if r.all.keys[i] == words_path(id) { r.all.keys[i] = "gone" } }
+        a.go("ticket", id)
+        // Asked once, and nothing is said about it.
+        assert t_count(mut a, mut r, 80, 0.5, words_path(id)) == 1
+        assert a.say.is_empty()
+    }
+}
+
+test "AI notes on a log" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = "6513270e-269e-4d37-b2a7-4de452e6b438"
+        let f: str = "d23f0824-128b-4f33-8c5c-7fd0a6a3a450"
+        let p: str = "/attachments/$f/notes"
+        a.go("ticket", id)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        a.go("log", "$id/$f")
+        // Nobody is asked before the button is pressed.
+        assert t_count(mut a, mut r, 10, 0.2, p) == 0
+        assert t_press(mut a, mut r, key("lg.ai"))
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        assert a.d.has(p)
+        let line: i64 = a.d.doc(p).l("notes")[0].n("line")
+        assert t_press(mut a, mut r, key_n("lg.ai", 1))
+        assert a.pages[a.pages.len() - 1].name == "file"
+        assert a.ui.get("rd.line") == "$line" || a.ui.get("rd.line").is_empty()
+        a.pop()
+        // When it didn't work it's said, and only asked again by hand.
+        let i: u64 = a.d.find(p) ?? 0
+        a.d.docs[i] = new_doc(p, a.ui.frame)
+        for k in 0..r.all.keys.len() { if r.all.keys[k] == p { r.all.keys[k] = "gone" } }
+        assert t_count(mut a, mut r, 60, 0.5, p) == 1
+        assert !a.d.bad(p).is_empty()
+        a.d.spoil(p)
+        assert t_count(mut a, mut r, 60, 0.5, p) == 1
+    }
+}
+
+test "suggestions dismissed for everyone" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = "6513270e-269e-4d37-b2a7-4de452e6b438"
+        a.go("ticket", id)
+        for i in 0..20 { t_step(mut a, mut r, 0.1) }
+        let rule: str = a.d.doc(ticket_path(id, "/suggestions")).items()[2].o("rule_id")
+        let there: bool = false
+        for s in a.ui.spots { if s.id == key_s("sg.x", "$id/$rule") { a.touch(0, (s.x + s.w / 2.0).to_f64(), (s.y + s.h / 2.0).to_f64(), a.mono()); a.touch(2, (s.x + s.w / 2.0).to_f64(), (s.y + s.h / 2.0).to_f64(), a.mono() + 0.03); there = true; break } }
+        assert there
+        let n: u64 = 0
+        for i in 0..4 {
+            let t: f64 = a.mono() + 0.05
+            a.clock(t, 1798642800.0 + t)
+            a.tick()
+            a.draw(t)
+            n += t_bodies(mut a, "DELETE", ticket_path(id, "/suggestions/$rule")).len()
+            t_serve(mut a, mut r)
+        }
+        assert n == 1
+        assert a.ui.tip_hidden("$id/$rule")
+    }
+}
+
+test "cards for links" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = ""
+        for i in 0..r.all.keys.len() { if r.all.keys[i].starts_with("/tickets/") && r.all.kids[i].text.contains("discord.gg/ranout99") { id = r.all.keys[i]["/tickets/".len()..].clone() } }
+        assert !id.is_empty()
+        a.go("ticket", id)
+        for i in 0..8 { t_step(mut a, mut r, 0.1) }
+        let t: view J = a.d.doc(ticket_path(id, ""))
+        let all: Vec<Tie> = []
+        for m in t.l("messages") { for q in move ties_of(m.o("content")) { all.push(move q) } }
+        assert all.len() == 9
+        // The backend knows this issue, so GitHub isn't asked. The rest is.
+        assert all[5].kind == TO_ISSUE && tie_words(a.d, all[5]).0 == "Crash when a page is closed twice" && tie_words(a.d, all[5]).1 == "OneConfig #231 · Open"
+        assert a.d.find(all[5].ask).is_none()
+        assert tie_words(a.d, all[6]).1 == "This video is private or gone"
+        // Nobody had an answer yet, and what's on the screen stays there once they do.
+        assert tie_words(a.d, all[0]).1 == "This invite has expired or is wrong"
+        let (m, y): (i64, f32) = t_lowest(a)
+        r.all.set("https://discord.com/api/v10/invites/minecraft", json_say("{\"guild\":{\"id\":\"1\",\"name\":\"Blocks\",\"icon\":\"ab\"},\"approximate_member_count\":5310,\"approximate_presence_count\":1}"))
+        r.all.set("https://api.modrinth.com/v2/project/sodium", json_say("{\"title\":\"Sodium\",\"downloads\":272577297,\"icon_url\":null}"))
+        r.all.set("https://m.youtube.com/@Polyfrost", json_say("{\"name\":\"Polyfrost\",\"subscribers\":\"7.37K subscribers\",\"picture\":\"\"}"))
+        for q in all { a.d.spoil(q.ask) }
+        for i in 0..8 { t_step(mut a, mut r, 0.1) }
+        let w: (str, str, str) = tie_words(a.d, all[0])
+        assert w.0 == "Blocks" && w.1 == "1 online · 5.3K members" && w.2 == "https://cdn.discordapp.com/icons/1/ab.png?size=128"
+        w = tie_words(a.d, all[1])
+        assert w.0 == "Sodium" && w.1 == "272M downloads" && w.2.is_empty()
+        w = tie_words(a.d, all[3])
+        assert w.0 == "Polyfrost" && w.1 == "7.37K subscribers"
+        w = tie_words(a.d, all[4])
+        assert w.0 == "discord.gg/ranout99" && w.1 == "This invite has expired or is wrong"
+        assert std.f32.abs(t_where(a, m) - y) < 1.0
+        t_doc(mut a, all[6].ask, "{\"title\":\"A video\",\"author_name\":\"Somebody\"}")
+        w = tie_words(a.d, all[6])
+        assert w.0 == "A video" && w.1 == "Somebody" && w.2 == "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
+        for (say, word) in [("\"state\":\"open\"", "Open"), ("\"state\":\"closed\",\"state_reason\":\"completed\"", "Closed"), ("\"state\":\"closed\",\"state_reason\":\"not_planned\"", "Not planned"),
+            ("\"state\":\"closed\",\"pull_request\":{\"merged_at\":\"2026-01-01\"}", "Merged"), ("\"state\":\"closed\",\"pull_request\":{\"merged_at\":null}", "Closed")] {
+            t_doc(mut a, all[7].ask, "{\"title\":\"Russian\",$say}")
+            assert tie_words(a.d, all[7]).1 == "sodium #4064 · $word"
+        }
+        t_doc(mut a, all[8].ask, "{\"name\":\"sodium\",\"owner\":{\"login\":\"CaffeineMC\"},\"stargazers_count\":5913}")
+        assert tie_words(a.d, all[8]).1 == "CaffeineMC · 5.9K stars"
+        // The line that says the issue was filed leads to it.
+        let link: str = ""
+        for q in a.ui.talk.lines { if !q.link.is_empty() { link = q.link.clone() } }
+        assert link == "https://github.com/Example/OneConfig/issues/231"
+        // An answer without anything in it is no server.
+        t_doc(mut a, all[0].ask, "{}")
+        assert tie_words(a.d, all[0]).1 == "Discord server"
+    }
+}
+
+test "a filed bug keeps its ticket on hold" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        let k: Ask = Ask { key: "resolve:x", method: "PUT", path: "", body: "", then: "shut" }
+        a.after(k, true, 200, parsed("{\"status\":\"on_hold\"}"))
+        assert a.say == "On hold until the fix ships"
+    }
+}
+
+test "ten pictures in a message" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        a.ui.set("attach.to", "x")
+        for i in 0..12 { a.act("add picture", "content://media/$i") }
+        assert a.ui.picked("x") == PICS_MOST && PICS_MOST == 10
+        a.act("add picture", "content://media/3")
+        assert a.ui.picked("x") == 9
+    }
+}
+
+test "our tickets by how they stand" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let a: App = t_start(411.0, true)
+        assert mine_split(a.d) is .None
+        t_doc(mut a, MINE_PATH, "{\"items\":[{\"status\":\"open\"},{\"status\":\"on_hold\"},{\"status\":\"pending\"},{\"status\":\"open\"}]}")
+        let .Some(n) = mine_split(a.d) else { assert false; return }
+        assert n[0] == 2 && n[1] == 1 && n[2] == 1
+        t_doc(mut a, MINE_PATH, "{\"items\":[{\"status\":\"open\"}],\"next\":\"50\"}")
+        assert mine_split(a.d) is .None
+    }
+}
+
+fn t_total(mut a: App) -> f32 { let i: u64 = a.ui.roll_of(a.pages[a.pages.len() - 1].key); a.ui.rolls[i].total }
+
+test "a message being sent is as tall as it will be" {
+    provide { std.sys.Host, Canvas.Blank } {
+        for (mode, helper) in [("reply", false), ("reply", true), ("note", false), ("whisper", false)] {
+            let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+            let a: App = t_start(411.0, true)
+            for i in 0..3 { t_step(mut a, mut r, 0.1) }
+            let id: str = T_ABROAD.clone()
+            a.go("ticket", id)
+            for i in 0..8 { t_step(mut a, mut r, 0.1) }
+            let empty: f32 = t_total(mut a)
+            a.act("reply to", "$id/605")
+            t_step(mut a, mut r, 0.1)
+            a.ui.set("mode:$id", mode)
+            a.write("say:$id", "Try this, it's a longer answer that goes over a line, with https://youtu.be/4CCNFVvMzKY")
+            a.out.clear()
+            a.really_say(id, mode, helper, "")
+            a.out.clear()
+            for i in 0..3 { t_step(mut a, mut r, 0.1) }
+            let there: f32 = t_total(mut a)
+            assert there > empty + 100.0
+            // The backend has it now.
+            let m: J = as_message(a.d, a.d.sending[0])
+            assert m.s("author_name") == "Tester"
+            m.set("id", json_num(699))
+            m.set("author_user_id", json_num(a.d.user))
+            m.set("created_at", json_say("2026-12-31T12:00:00Z"))
+            a.d.sending[0].at = iso("2026-12-31T12:00:00Z")
+            t_step(mut a, mut r, 0.1)
+            there = t_total(mut a)
+            a.d.sending[0].id = "699"
+            let i: u64 = a.d.find(ticket_path(id, "")) ?? 0
+            a.d.docs[i].v = parsed(a.d.docs[i].v.write().replace("\"messages\":[", "\"messages\":[${m.write()},"))
+            a.d.docs[i].rev += 1
+            a.settle(ticket_path(id, ""))
+            assert a.d.sending.is_empty()
+            t_step(mut a, mut r, 0.1)
+            t_step(mut a, mut r, 0.1)
+            assert std.f32.abs(t_total(mut a) - there) < 0.5
+        }
+    }
+}
+
+test "words, rows and columns of a log" {
+    let s: str = "[12:00] at org.poly_frost.Main$$Inner.run(Main.kt:39).\n\n\tcaf\u{e9} ok"
+    let (a, b) = word_at(s, 0, 48, 20)
+    assert s[a..b] == "org.poly_frost.Main$$Inner.run"
+    let (c, e) = word_at(s, 0, 9, 7)
+    assert s[c..e] == "00" || s[c..e] == "]"
+    let rows: Vec<(u64, u64, u64)> = cut_rows(s, 20)
+    assert rows.len() > 4
+    // A word that's broken over two rows is still one.
+    let (x, y) = word_at(s, rows[1].0, rows[1].1, rows[1].0)
+    assert s[x..y].starts_with("org.") && s[x..y].ends_with(".run")
+    let last: (u64, u64, u64) = rows[rows.len() - 1]
+    assert cols_of(s, last.0, last.1) == 11
+    assert char_at(s, last.0, last.1, 1.0, false) == last.0 && char_at(s, last.0, last.1, 3.0, true) == last.0 + 1
+    assert char_at(s, last.0, last.1, 99.0, true) == last.1
+    for i in last.0..last.1 + 1 { let q: u64 = s.floor_char_boundary(i); assert char_at(s, last.0, last.1, cols_of(s, last.0, q).to_f32(), true) == q }
+    let blank: (u64, u64, u64) = rows[rows.len() - 2]
+    assert blank.0 == blank.1
+    let (g, h) = word_at(s, blank.0, blank.1, blank.0)
+    assert g == h
+    let (l0, l1) = whole_lines(s, last.0 + 2, last.0 + 3)
+    assert l0 == last.0 && l1 == s.len()
+    assert row_of(rows, rows[2].0, false) == 2 && row_of(rows, rows[2].0, true) == 1 && row_of(rows, 0, true) == 0
+}
+
+/// Text of a log, held, dragged, moved by an end, copied and put away.
+test "marking text in a log" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 5 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = "6513270e-269e-4d37-b2a7-4de452e6b438"
+        let f: str = "d23f0824-128b-4f33-8c5c-7fd0a6a3a450"
+        a.go("ticket", id)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        a.go("file", "$id/$f")
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        let page: u64 = a.pages[a.pages.len() - 1].key
+        let i: u64 = a.ui.roll_of(page)
+        a.touch(0, 120.0, 420.0, a.mono())
+        t_step(mut a, mut r, 0.1)
+        assert !a.ui.reader.pick.on
+        for q in 0..4 { t_step(mut a, mut r, 0.15) }
+        let p: Pick = a.ui.reader.pick
+        assert p.on && p.b > p.a
+        // Dragged on it takes more, and the page stays where it is.
+        for q in 1..6u64 { a.touch(1, 120.0 + 8.0 * q.to_f64(), 420.0 + 20.0 * q.to_f64(), a.mono()); t_step(mut a, mut r, 0.016) }
+        assert a.ui.reader.pick.a == p.a && a.ui.reader.pick.b > p.b && a.ui.rolls[i].pos == 0.0
+        a.touch(2, 160.0, 520.0, a.mono())
+        t_step(mut a, mut r, 0.1)
+        assert a.ui.reader.pick.on
+        // Its first end, moved up.
+        let at: Spot = Spot { id: 0, kind: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        for s in a.ui.spots { if s.id == key_n("rd.start", page) { at = s } }
+        assert at.kind == GRIP
+        let (gx, gy): (f64, f64) = ((at.x + 20.0).to_f64(), (at.y + 20.0).to_f64())
+        let was: Pick = a.ui.reader.pick
+        a.touch(0, gx, gy, a.mono())
+        t_step(mut a, mut r, 0.016)
+        // Taking hold of it moves nothing.
+        assert a.ui.reader.pick.a == was.a && a.ui.reader.pick.b == was.b
+        for q in 1..5u64 { a.touch(1, gx, gy - 16.0 * q.to_f64(), a.mono()); t_step(mut a, mut r, 0.016) }
+        assert a.ui.reader.pick.a < was.a && a.ui.reader.pick.b == was.b
+        a.touch(2, gx, gy - 64.0, a.mono())
+        t_step(mut a, mut r, 0.1)
+        let want: Pick = a.ui.reader.pick
+        let text: str = a.d.doc(file_path(f)).text[want.a..want.b].clone()
+        assert t_press(mut a, mut r, key("rd.line.all"))
+        assert a.ui.reader.pick.a <= want.a && a.ui.reader.pick.b >= want.b
+        a.ui.reader.pick = want
+        a.ui.reader.pick.seen = a.ui.frame
+        let copied: bool = false
+        for s in a.ui.spots { if s.id == key("rd.copy") { a.touch(0, (s.x + 9.0).to_f64(), (s.y + 9.0).to_f64(), a.mono()); a.touch(2, (s.x + 9.0).to_f64(), (s.y + 9.0).to_f64(), a.mono()); break } }
+        a.draw(a.mono() + 0.016)
+        for x in a.ui.acts { match x { .Copy(s) => { copied = s == text }, _ => {} } }
+        for x in a.out { match x { .Copy(s) => { copied = s == text }, _ => {} } }
+        assert copied && !a.ui.reader.pick.on
+        // Back puts it away first.
+        a.ui.reader.pick = want
+        a.ui.reader.pick.seen = a.ui.frame
+        a.back()
+        assert !a.ui.reader.pick.on && a.pages[a.pages.len() - 1].name == "file"
     }
 }

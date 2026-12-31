@@ -118,6 +118,7 @@ pub fn page_status(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         u.para(if long { "At most 32 characters." } else { "Empty shows your account's name." }, 12.5, REG, LEFT, if long { l.on_bad } else { l.dim })
         if u.save("name", "Save name", FILLED, !long && to != n.s("public_name"), d.sent("name")) { u.ask("name", "PUT", "/me/public-name", obj(["public_name", if to.is_empty() { "null" } else { quote(to) }]), "Name saved", "", "/me/public-name") }
     }
+    u.languages(d)
     u.end()
 }
 

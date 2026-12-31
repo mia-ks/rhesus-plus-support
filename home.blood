@@ -12,6 +12,29 @@ priv fn Ui.free_count(u: Ui, d: Data) -> str {
     if d.doc(FREE_PATH).s("next").is_empty() { "$n" } else { "$n+" }
 }
 
+/// Our tickets by how they stand: open, pending and the rest. Nothing while they aren't loaded, or not all of them.
+fn mine_split(d: Data) -> Option<[u64; 3]> {
+    if !d.has(MINE_PATH) || !d.doc(MINE_PATH).s("next").is_empty() { return .None }
+    let n: [u64; 3] = [0, 0, 0]
+    for t in d.doc(MINE_PATH).items() { let i: u64 = match t.o("status") { "open" => 0, "pending" => 1, _ => 2 }; n[i] += 1 }
+    .Some(n)
+}
+/// Those three in one line: green, yellow and grey. One without tickets steps back.
+priv fn Ui.split_line(mut u: Ui, n: [u64; 3], x: f32, y: f32, room: f32) needs { Canvas } {
+    let l: Look = u.look
+    let inks: [u32; 3] = [l.fore(status_tone("open")), if l.dark { 0xF5D665FF } else { 0x7A5C00FF }, l.dim]
+    let size: f32 = 25.0
+    let gap: f32 = 5.0
+    let wide: f32 = u.width("${n[0]}${n[1]}${n[2]}", size, BOLD) + u.width("//", size * 0.7, REG) + gap * 4.0
+    let k: f32 = std.num.min(1.0, room / wide)
+    let at: f32 = x
+    for i in 0..3u64 {
+        if i > 0 { u.mid("/", at, y, size * 0.7 * k, REG, LEFT, faint(l.dim, 0.5)); at += u.width("/", size * 0.7 * k, REG) + gap * k }
+        u.mid("${n[i]}", at, y, size * k, BOLD, LEFT, if n[i] == 0 { faint(inks[i], 0.45) } else { inks[i] })
+        at += u.width("${n[i]}", size * k, BOLD) + gap * k
+    }
+}
+
 /// Which of our tickets should be answered next: one whose player waits, soonest to be released first.
 priv fn next_up(d: Data, now: f64) -> Option<u64> {
     let best: Option<u64> = .None
@@ -126,7 +149,9 @@ pub fn page_home(mut u: Ui, d: Data, p: Page) needs { Canvas } {
             if g > 0.01 { Canvas.rect(cx, cy, tw, 72.0, 6.0, faint(l.ink, 0.09 * g)) }
             let n: str = match names[i] { "open" => if d.has(since) { "${d.doc(since).n("open_count")}" } else { "" }, "stats" => if d.has(since) { "${d.doc(since).n("created")}" } else { "" }, "mine" => some(d, MINE_PATH), "up_for_grabs" => u.free_count(d), _ => some(d, queue_path(names[i])) }
             let hot: bool = n != "0" && !n.is_empty() && (i == 1 || i == 2)
-            u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 48.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink })
+            let split: Option<[u64; 3]> = if i == 0 { mine_split(d) } else { .None }
+            if split is .Some(c) { u.split_line(c, cx + 14.0, cy + 48.0, tw - 26.0) }
+            else { u.mid(if n.is_empty() { "–" } else { n }, cx + 14.0, cy + 48.0, 25.0, BOLD, LEFT, if hot { l.main } else { l.ink }) }
             Canvas.icon(icons[i], cx + tw - 28.0, cy + 13.0, 15.0, l.dim)
             let _ = u.line(words[i], cx + 14.0, cy + 20.5, tw - 46.0, 12.0, MED, l.dim)
         }

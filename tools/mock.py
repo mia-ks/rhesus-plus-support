@@ -158,7 +158,7 @@ extra = {}
 def msg(t, kind, text, mins, name=None, **more):
     x = extra[t["id"]]
     m = dict(id=x["seq"], ticket_id=t["id"], author_kind=kind, author_user_id=None, author_name=name, channel=t["source"], content=text, internal=False, to_agent=False, macro_id=None, delivery="sent",
-             draft_state=None, draft_actions=None, awaiting_choice=False, on_discord=t["source"] == "discord", attachment_ids=[], created_at=iso(-mins), queued_at=None, edited_at=None, deleted_at=None)
+             draft_state=None, draft_actions=None, awaiting_choice=False, reply_to_id=None, on_discord=t["source"] == "discord", attachment_ids=[], created_at=iso(-mins), queued_at=None, edited_at=None, deleted_at=None)
     x["seq"] += 1
     m.update(more)
     x["messages"].append(m)
@@ -172,7 +172,7 @@ def event(t, kind, mins, actor=None, **data):
 
 
 def file(t, m, name, kind, body, ctype):
-    f = dict(id=uid(), message_id=m["id"], kind=kind, storage="stored", file_name=name, content_type=ctype, size_bytes=len(body), redacted=kind != "screenshot", ready=True, gone_at=None, created_at=m["created_at"])
+    f = dict(id=uid(), message_id=m["id"], kind=kind, storage="stored", file_name=name, content_type=ctype, size_bytes=len(body), redacted=kind != "screenshot", download_only=False, ready=True, gone_at=None, created_at=m["created_at"])
     files[f["id"]] = (body, ctype)
     extra[t["id"]]["attachments"].append(f)
     m["attachment_ids"].append(f["id"])
@@ -246,6 +246,15 @@ def make(i, own, status="open", age=60, assignee=None):
     return t
 
 
+# Made-up messages in another language, and what they mean.
+ABROAD = [("Hola, el juego se cierra solo cuando abro el menú de OneConfig 😢", "Hi, the game closes by itself when I open the OneConfig menu 😢"),
+          ("Ya probé a reinstalarlo dos veces y no cambia nada.\n\nTe mando el registro, a ver si ves algo raro.", "I already tried reinstalling it twice and nothing changes.\n\nI'm sending you the log, maybe you'll see something odd."),
+          ("No, sin shaders funciona perfecto. ¡Gracias!", "No, without shaders it works perfectly. Thanks!"),
+          ("Помогите, игра не запускается. It started yesterday and I already tried restarting twice.", "Help, the game doesn't start. It started yesterday and I already tried restarting twice.")]
+SPOKEN = ["de"]
+asked_words = {}
+
+
 def fill():
     for i in range(5):
         t = make(i, "up_for_grabs", age=[40, 300, 1700, 12, 95][i])
@@ -261,6 +270,21 @@ def fill():
         msg(t, "staff", "They had the same thing in October, see #412", 65, "Juniper", author_user_id=5, internal=True)
         event(t, "category", 64, 5, **{"from": "other", "to": t["category"]})
         event(t, "priority", 64, 5, **{"from": 0, "to": 1})
+        if i == 6:
+            for text, english in ABROAD[:2]: msg(t, "contact", text, 40, t["contact_name"])
+            q = extra[t["id"]]["messages"][-1]["id"]
+            msg(t, "staff", "Thanks, that log is the right one. Does it also happen without shaders?", 30, "Tester", author_user_id=ME, reply_to_id=q)
+            msg(t, "contact", ABROAD[2][0], 20, t["contact_name"], reply_to_id=q + 1)
+            msg(t, "contact", "", 19, t["contact_name"], reply_to_id=1)
+            file(t, extra[t["id"]]["messages"][-1], "installer.exe", "other", b"MZ", "application/octet-stream")["download_only"] = True
+            t["language"] = "es"
+        if i == 7:
+            msg(t, "contact", "my server is https://discord.gg/minecraft and I also use https://modrinth.com/mod/sodium", 18, t["contact_name"])
+            msg(t, "staff", "Try https://modrinth.com/mod/oneconfig/versions, we also explain it on https://www.youtube.com/@Polyfrost", 17, "Tester", author_user_id=ME)
+            msg(t, "contact", "https://discord.gg/ranout99", 16, t["contact_name"])
+            msg(t, "staff", "Same as https://github.com/Example/OneConfig/issues/231, watch https://youtu.be/dQw4w9WgXcQ?t=43", 15.8, "Tester", author_user_id=ME, internal=True)
+            msg(t, "contact", "I also have https://github.com/CaffeineMC/sodium/pull/4064 and https://github.com/CaffeineMC/sodium", 15.5, t["contact_name"])
+            event(t, "issue", 15.7, None, action="created", repo="Example/OneConfig", number=231, url="https://github.com/Example/OneConfig/issues/231")
         msg(t, "contact", "1.21.4 with Fabric. Here is a link https://example.org/logs/abc and it says `NullPointerException`", 15, t["contact_name"])
     for i in range(8, 13):
         t = make(i, "agent", age=[6, 30, 55, 200, 3][i - 8])
@@ -303,6 +327,8 @@ INCIDENTS = [dict(id=uid(), title="Capes load slowly", project_id="polyplus", st
              dict(id=uid(), title="Login servers were down", project_id="oneclient", status="closed", show_banner=False, outage=True, status_url=None, public_message="Logging in failed for an hour.", fix_message="It works again.", match=dict(first_message_only=True), github_issue_url=None, fixed_in_version=None, fixed_mod_id=None, created_by=4, created_by_name="Tester", created_at=iso(-9000), fixed_at=iso(-8900), ticket_count=21, unresolved_count=0, unread_count=0, hourly=[])]
 ISSUES = [dict(id=uid(), project_id="oneconfig", repo="Example/OneConfig", number=231, url="https://github.com/Example/OneConfig/issues/231", title="Crash when a page is closed twice", state="open", draft_reason=None, fields=dict(title="Crash when a page is closed twice", summary="The menu crashes.", steps=["Open the menu", "Close it twice"], expected="It closes", actual="It crashes", versions="1.4.31", logs=None), created_at=iso(-3000), filed_at=iso(-3000), ticket_count=4, ticket_ids=[], ticket_numbers=[500, 506]),
           dict(id=uid(), project_id="polyplus", repo="Example/PolyPlus", number=None, url=None, title="Emotes only play for the owner", state="draft", draft_reason="mode", fields=dict(title="Emotes only play for the owner", summary="Others don't see emotes.", steps=["Play an emote"], expected="Others see it", actual="They don't", versions="2.0.4", logs=None), created_at=iso(-500), filed_at=None, ticket_count=2, ticket_ids=[], ticket_numbers=[511])]
+# The ticket with the links has a bug that is still open.
+extra[list(tickets)[7]]["issues"].append(dict(ISSUES[0]))
 CRASHES = [dict(fingerprint="f%02d" % i, project_id="oneconfig", exception=e, top_frame=f, frames=[f, "net.minecraft.client.Minecraft.runTick"], tickets_7d=9 - i * 3, tickets_30d=20 - i * 5, players=12 - i * 2, versions=dict(project={"1.4.31": 9, "1.4.30": 4}, minecraft={"1.21.4": 10}), first_seen_at=iso(-20000), last_seen_at=iso(-40 * (i + 1)), issue=dict(id=ISSUES[0]["id"], repo="Example/OneConfig", number=231, title=ISSUES[0]["title"], state="open", url=ISSUES[0]["url"]) if i == 0 else None, ignored_at=None, tickets_since_ignored=0, came_back=False, newest_ticket_id=None) for i, (e, f) in enumerate([("java.lang.NullPointerException", "org.polyfrost.example.ConfigScreen.render"), ("java.lang.OutOfMemoryError", "org.polyfrost.example.Texture.upload"), ("java.util.ConcurrentModificationException", "org.polyfrost.example.Hud.tick")])]
 BUILDS = [dict(id=uid(), ticket_id=None, ticket_number=505 + i, contact_name=n, project_id="oneconfig", project_name="OneConfig", label=f"OneConfig 1.4.32 try {i + 1}", file_name="oneconfig-1.4.32-test.jar", sha256="0" * 64, size_bytes=4200000, uploaded_by=5, uploaded_by_name="Juniper", target_version="1.4.32", mod_id=None, bad=False, bad_reason=None, released_at=None, created_at=iso(-300 * (i + 1)), expires_at=iso(20000), sent_at=iso(-299), results=r, installs=[dict(contact_id="c", contact_name=n, instance_id=None, action="installed", reason=None, updated_at=iso(-200))])
           for i, (n, r) in enumerate([("Zephyrine", None), ("KettleKorn", dict(fixed=1, still_broken=0, new_problem=0, no_answer=0)), ("Brambleby", dict(fixed=0, still_broken=1, new_problem=0, no_answer=0))])]
@@ -440,6 +466,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(dict(access_token="ms"))
         if path.endswith("/authenticate"): return self.send(dict(Token="xbl", DisplayClaims=dict(xui=[dict(uhs="1")])))
         if path.startswith("/other/spark-usercontent.lucko.me/"): return self.send(raw=SPARK, ctype="application/x-spark-sampler") if path.endswith(SPARK_CODE) else self.fail(404, "")
+        # Public ones, as those sites answered on 2026-12-31.
+        if path == "/other/discord.com/api/v10/invites/minecraft": return self.send(dict(code="minecraft", guild=dict(id="302094807046684672", name="MINECRAFT", icon="609118c211aaf1a958503decd4e6e760"), approximate_member_count=4529793, approximate_presence_count=411561))
+        if path == "/other/api.modrinth.com/v2/project/sodium": return self.send(dict(title="Sodium", downloads=272577297, project_type="mod", icon_url="https://cdn.modrinth.com/data/AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp"))
+        if path == "/other/api.modrinth.com/v2/project/oneconfig": return self.send(dict(title="OneConfig", downloads=2895546, project_type="mod", icon_url="https://cdn.modrinth.com/data/AibBIVmj/073a92ecc8bb5650456758f1a58990801de64db5_96.webp"))
+        if path == "/other/www.youtube.com/oembed": return self.send(dict(title="Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)", author_name="Rick Astley", type="video"))
+        if path == "/other/api.github.com/repos/CaffeineMC/sodium/issues/4064": return self.send(dict(number=4064, title="Russian localization", state="closed", state_reason=None, draft=False, pull_request=dict(merged_at=None)))
+        if path == "/other/api.github.com/repos/CaffeineMC/sodium": return self.send(dict(name="sodium", full_name="CaffeineMC/sodium", stargazers_count=5913, owner=dict(login="CaffeineMC", avatar_url="https://avatars.githubusercontent.com/u/78509697?v=4")))
+        if path == "/other/m.youtube.com/@Polyfrost": return self.page('<meta property="og:title" content="Polyfrost"><meta property="og:image" content="https://yt3.googleusercontent.com/qYiQMJSv8D2B2qnfoRZeJR6z4iZRQzie_HpJfXPTGfdoCnh1NOIh_sp9RzUbm5zRFtn7JzxeLzg=s900-c-k-c0x00ffffff-no-rj"><script>\\x22metadataParts\\x22:\\x5b\\x7b\\x22text\\x22:\\x7b\\x22content\\x22:\\x227.37K subscribers\\x22\\x7d</script>')
         if path.endswith("/xsts/authorize"): return self.send(dict(Token="xsts", DisplayClaims=dict(xui=[dict(uhs="1")])))
         self.fail(404, "not_found")
 
@@ -476,6 +510,19 @@ class H(BaseHTTPRequestHandler):
         if x := re.fullmatch(r"/attachments/([^/]+)/content", p):
             f = files.get(x[1])
             return self.send(raw=f[0], ctype=f[1]) if f else self.fail(410, "gone")
+        if x := re.fullmatch(r"/attachments/([^/]+)/notes", p):
+            f = files.get(x[1])
+            if m != "POST": return self.fail(405, "method_not_allowed")
+            if not f: return self.fail(410, "gone")
+            if b"\0" in f[0]: return self.fail(422, "not_a_log")
+            if "--no-ai" in sys.argv: return self.fail(409, "ai_paused")
+            lines = f[0].decode("utf8", "replace").split("\n")
+            bad = [i for i, s in enumerate(lines) if "ERROR" in s or "Exception" in s or "Caused by" in s][:3]
+            why = ["The first real error. The page it wants to draw was already closed.", "The same problem again, a moment later.", "I'm unsure about this one: it may only be a result of the first error."]
+            return self.send(dict(notes=[dict(line=i + 1, reason=w) for i, w in zip(bad, why)], partial=len(lines) > 400, created_at=iso()))
+        if p == "/me/languages":
+            if not get: SPOKEN[:] = b["languages"]
+            return self.send(dict(languages=SPOKEN))
         if p == "/feed": return self.send(dict(items=feed()))
         if p == "/me/status":
             if not get:
@@ -601,7 +648,21 @@ class H(BaseHTTPRequestHandler):
     def ticket(self, m, t, part, b, raw):
         x = extra[t["id"]]
         if m == "GET" and part == "": return self.send(detail(t))
-        if part == "/suggestions": return self.send([dict(rule_id=RULES[0]["id"], rule_name="Cape questions", macro_id=MACROS[2]["id"], macro_name="Cape not showing", content=MACROS[2]["body"], resolves=False, suggested_at=iso())] if "Cape" in t["subject"] else []) if t["number"] != 500 else self.send([dict(rule_id=RULES[0]["id"] + str(n), rule_name="x", macro_id=MACROS[n]["id"], macro_name=MACROS[n]["name"], content=MACROS[n]["body"], resolves=n == 1, suggested_at=iso()) for n in range(3)])
+        if part == "/suggestions":
+            out = ([dict(rule_id=RULES[0]["id"], rule_name="Cape questions", macro_id=MACROS[2]["id"], macro_name="Cape not showing", content=MACROS[2]["body"], resolves=False, suggested_at=iso())] if "Cape" in t["subject"] else []) if t["number"] != 500 else ([dict(rule_id=RULES[0]["id"] + str(n), rule_name="x", macro_id=MACROS[n]["id"], macro_name=MACROS[n]["name"], content=MACROS[n]["body"], resolves=n == 1, suggested_at=iso()) for n in range(3)])
+            return self.send([r for r in out if r["rule_id"] not in x.get("dismissed", [])])
+        if part == "/translations":
+            if m != "POST": return self.fail(405, "method_not_allowed")
+            # The first call finds one of them, the next all, as if a model were working on it.
+            asked_words[t["id"]] = asked_words.get(t["id"], 0) + 1
+            known = dict(ABROAD)
+            out = [dict(message_id=y["id"], source_language="ru" if "игра" in y["content"] else "es", content=known[y["content"]]) for y in x["messages"] if y["content"] in known and not y["internal"]]
+            out = [o for o in out if o["source_language"] not in SPOKEN]
+            first = asked_words[t["id"]] == 1 and len(out) > 1 and "--dump" not in sys.argv
+            return self.send(dict(translations=out[:1] if first else out, pending=first))
+        if part.startswith("/suggestions/"):
+            x["dismissed"] = x.get("dismissed", []) + [part[13:]]
+            return self.send(status=204)
         if part == "/images":
             if b"\r\n\r\n" not in raw or not raw.rstrip().endswith(b"--"): return self.fail(422, "wrong_type")
             i = uid(); images[i] = raw.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
@@ -609,10 +670,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(dict(id=i, file_name="picture.jpg", content_type="image/jpeg", size_bytes=len(images[i])))
         if part == "/messages":
             if "fail" in b["content"]: return self.fail(500, "server_error")
+            to = b.get("reply_to_id")
+            if to is not None:
+                of = next((y for y in x["messages"] if y["id"] == to), None)
+                if not isinstance(to, int) or not of or not b["internal"] and (of["internal"] or of["to_agent"] or of["deleted_at"]): return self.fail(422, "reply_target")
             claimed = t["ownership"] == "up_for_grabs" and not b["internal"] and not b.get("as_helper") and not b.get("triage")
             if t["ownership"] == "agent" and not b["internal"]: return self.fail(409, "agent_owner")
             if claimed: t.update(ownership="claimed", assignee_id=ME, assignee_name="Tester", owned_at=iso()); event(t, "claim", 0, ME)
-            n = msg(t, "staff", b["content"], 0, "Tester", author_user_id=ME, internal=b["internal"], to_agent=bool(b.get("to_agent")), macro_id=b.get("macro_id"))
+            n = msg(t, "staff", b["content"], 0, "Tester", author_user_id=ME, internal=b["internal"], to_agent=bool(b.get("to_agent")), macro_id=b.get("macro_id"), reply_to_id=to)
             for i in b.get("image_ids", []): file(t, n, "picture.jpg", "screenshot", images[i], "image/jpeg")
             if not b["internal"]:
                 t["owner_last_reply_at"] = iso(); t["status"] = "pending" if t["status"] == "open" else t["status"]
@@ -648,6 +713,8 @@ class H(BaseHTTPRequestHandler):
         elif part == "/split":
             n = make(len(tickets), "claimed", age=1, assignee=ME); n["subject"] = b.get("subject") or "Moved messages"
             tell("ticket_created", ticket_id=n["id"]); return self.send(n)
+        elif part == "" and b.get("resolution") == "bug_filed" and any(q["state"] == "open" for q in x["issues"]):
+            event(t, "status", 0, ME, **{"from": t["status"], "to": "on_hold", "reason": "waiting_fix"}); t["status"] = "on_hold"
         elif part == "":
             for k, v in b.items():
                 if k == "assignee_id": t.update(ownership="claimed" if v == ME else "assigned", assignee_id=v, assignee_name=next(s["name"] for s in STAFF if s["id"] == v)); event(t, "assign", 0, ME, to=v)
@@ -677,21 +744,23 @@ def dump(port, name):
     """Writes what the backend answers to a file, for the tests: addresses without their queries."""
     import urllib.request
     out = {}
-    def get(path, full=None):
-        r = urllib.request.Request(f"http://127.0.0.1:{port}{full or '/v1/admin/support' + path}", headers={"Authorization": "Bearer mock"})
+    def get(path, full=None, how="GET"):
+        r = urllib.request.Request(f"http://127.0.0.1:{port}{full or '/v1/admin/support' + path}", headers={"Authorization": "Bearer mock"}, method=how)
         try: raw = urllib.request.urlopen(r).read()
         except Exception as e: print(path, e); return None
         out[path] = raw.decode("utf8", "replace") if raw[:4] != b"\x89PNG" and b"ftyp" not in raw[:12] else ""
         try: return json.loads(raw)
         except ValueError: return None
     get("/v1/me", "/v1/me"); get("/v1/oauth/grants", "/v1/oauth/grants")
-    for p in ["/me/status", "/me/notifications", "/me/public-name", "/feed", "/staff", "/projects", "/macros", "/rules", "/stats", "/incidents", "/crashes", "/issues", "/needs-you", "/test-builds",
+    for p in ["/me/status", "/me/notifications", "/me/public-name", "/me/languages", "/feed", "/staff", "/projects", "/macros", "/rules", "/stats", "/incidents", "/crashes", "/issues", "/needs-you", "/test-builds",
               "/reviews", "/agent/incident-candidates", "/agent/kb-gaps", "/link-approvals", "/agent/settings", "/agent/status", "/settings/history", "/kb/articles", "/release-notes", "/pointer/settings", "/discord/server", "/panel"]: get(p)
     # The first tickets are the ones with something of everything in them.
     get("/tickets", "/v1/admin/support/tickets?cursor=525")
     for i, t in enumerate(list(tickets.values())[:18]):
-        x = get("/tickets/" + t["id"]); get("/tickets/" + t["id"] + "/suggestions")
-        for f in extra[t["id"]]["attachments"]: get(f"/attachments/{f['id']}/content")
+        x = get("/tickets/" + t["id"]); get("/tickets/" + t["id"] + "/suggestions"); get("/tickets/" + t["id"] + "/translations", how="POST")
+        for f in extra[t["id"]]["attachments"]:
+            get(f"/attachments/{f['id']}/content")
+            if f["kind"] in ("log", "crash_report"): get(f"/attachments/{f['id']}/notes", how="POST")
     for i in INCIDENTS: get("/incidents/" + i["id"])
     for c in json.loads(out.get("/crashes", "{}")).get("items", []): get("/crashes/" + c["fingerprint"])
     for k in [k for k in out if k.endswith("/content") and len(out[k]) > 9000]: out[k] = out[k][:3000] + out[k][-3000:]

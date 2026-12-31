@@ -1,0 +1,311 @@
+/// Cards for links in a conversation that lead to a Discord server, a YouTube channel or video, a project on
+/// Modrinth, or an issue, a pull request or a repository on GitHub: what it's called, and how many people it
+/// has or how it stands. The sites are asked themselves, without the session, and only for links that are on
+/// the screen.
+namespace support
+
+pub const TO_DISCORD: u8 = 0
+pub const TO_YOUTUBE: u8 = 1
+pub const TO_MODRINTH: u8 = 2
+pub const TO_VIDEO: u8 = 3
+pub const TO_ISSUE: u8 = 4
+pub const TO_REPO: u8 = 5
+
+/// More than this in one message stay links.
+priv const CARDS_MOST: u64 = 3
+
+/// One such link. `ask` is where its numbers are, `short` what the card says without them.
+pub struct Tie { kind: u8, ask: str, open: str, short: str }
+
+priv const DISCORD_LINKS: [str; 4] = ["discord.gg/invite/", "discord.gg/", "discord.com/invite/", "discordapp.com/invite/"]
+priv const YOUTUBE_LINKS: [str; 4] = ["youtube.com/@", "youtube.com/channel/", "youtube.com/user/", "youtube.com/c/"]
+priv const MODRINTH_LINKS: [str; 7] = ["modrinth.com/mod/", "modrinth.com/modpack/", "modrinth.com/resourcepack/", "modrinth.com/shader/", "modrinth.com/plugin/", "modrinth.com/datapack/", "modrinth.com/project/"]
+pub const YOUTUBE_ASK: str = "https://m.youtube.com/"
+
+priv fn plain_letter(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
+priv fn says_at(s: str, i: u64, want: str) -> bool {
+    if i + want.len() > s.len() { return false }
+    for k in 0..want.len() { if low(s.byte(i + k)) != want.byte(k) { return false } }
+    true
+}
+/// Whether a site's name starts here: at the start of a link or a word, not further down in another link.
+priv fn site_at(s: str, i: u64) -> bool {
+    let k: u64 = i
+    for w in ["www.", "m.", "music.", "ptb.", "canary."] { if i >= w.len() && says_at(s, i - w.len(), w) { k = i - w.len(); break } }
+    if k == 0 { return true }
+    let c: u8 = s.byte(k - 1)
+    if c == 47 { return k >= 3 && s.byte(k - 2) == 47 && s.byte(k - 3) == 58 }
+    !(plain_letter(c) || c == 45 || c == 46 || c == 95 || c == 64 || c >= 128)
+}
+/// The name in a link from here on: letters, digits and `more`. Empty when there's none, or one that isn't plain.
+priv fn name_from(s: str, from: u64, more: str) -> str {
+    let e: u64 = from
+    while e < s.len() && (plain_letter(s.byte(e)) || std.bytes.of_str(more).contains(s.byte(e))) { e += 1 }
+    if e < s.len() && (s.byte(e) >= 128 || s.byte(e) == 37) { return "" }
+    // What ends the sentence isn't part of the link.
+    while e > from && (s.byte(e - 1) == 46 || s.byte(e - 1) == 33) { e -= 1 }
+    if e - from > 64 { "" } else { s[from..e].clone() }
+}
+
+/// A YouTube video: the link carries its name of 11 letters, and maybe where to start.
+priv fn video_at(s: str, i: u64) -> Option<Tie> {
+    let from: u64 = 0
+    for w in ["youtu.be/", "youtube.com/shorts/", "youtube.com/live/", "youtube.com/embed/"] { if says_at(s, i, w) { from = i + w.len() } }
+    let e: u64 = i
+    while e < s.len() && (plain_letter(s.byte(e)) || std.bytes.of_str("-_.=&?/%").contains(s.byte(e))) { e += 1 }
+    let ask: u64 = i
+    while ask < e && s.byte(ask) != 63 { ask += 1 }
+    if from == 0 {
+        if !says_at(s, i, "youtube.com/watch") { return .None }
+        for k in ask..e { if from == 0 && k > i && (s.byte(k - 1) == 63 || s.byte(k - 1) == 38) && says_at(s, k, "v=") { from = k + 2 } }
+        if from == 0 { return .None }
+    }
+    let n: str = name_from(s, from, "-_")
+    if n.len() != 11 { return .None }
+    let start: str = ""
+    for k in ask..e { if k > i && (s.byte(k - 1) == 63 || s.byte(k - 1) == 38) && says_at(s, k, "t=") { start = name_from(s, k + 2, "") } }
+    .Some(Tie { kind: TO_VIDEO, ask: "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D$n&format=json", open: "https://www.youtube.com/watch?v=$n${if start.is_empty() { "" } else { "&t=$start" }}", short: n.clone() })
+}
+/// An issue, a pull request, or a repository's front page. Not its files, nor GitHub's own pages.
+priv fn github_at(s: str, i: u64) -> Option<Tie> {
+    if !says_at(s, i, "github.com/") { return .None }
+    let all: str = name_from(s, i + "github.com/".len(), "-_./#")
+    let p: Vec<str> = upto(all, "#").split("/")
+    if p.len() < 2 || p[0].is_empty() || p[1].is_empty() { return .None }
+    for w in ["orgs", "sponsors", "settings", "features", "marketplace", "login", "topics", "search", "apps", "about", "user-attachments", "collections", "notifications", "users"] { if ascii_same(p[0], w) { return .None } }
+    let (owner, repo) = (p[0].clone(), if p[1].ends_with(".git") { p[1][..p[1].len() - 4].clone() } else { p[1].clone() })
+    if p.len() >= 4 && (p[2] == "issues" || p[2] == "pull") {
+        let n: i64 = number(p[3]).to_i64()
+        if n > 0 && "$n" == p[3] { return .Some(Tie { kind: TO_ISSUE, ask: "https://api.github.com/repos/$owner/$repo/issues/$n", open: "https://github.com/$all", short: "$repo #$n" }) }
+    }
+    if p.len() == 2 || p.len() == 3 && p[2].is_empty() { return .Some(Tie { kind: TO_REPO, ask: "https://api.github.com/repos/$owner/$repo", open: "https://github.com/$owner/$repo", short: "$owner/$repo" }) }
+    .None
+}
+
+priv fn tie_at(s: str, i: u64) -> Option<Tie> {
+    for w in DISCORD_LINKS { if says_at(s, i, w) {
+        let n: str = name_from(s, i + w.len(), "-")
+        if n.is_empty() { return .None }
+        return .Some(Tie { kind: TO_DISCORD, ask: "https://discord.com/api/v10/invites/$n?with_counts=true", open: "https://discord.gg/$n", short: "discord.gg/$n" })
+    } }
+    for w in MODRINTH_LINKS { if says_at(s, i, w) {
+        let n: str = name_from(s, i + w.len(), "-_.+!")
+        if n.is_empty() { return .None }
+        return .Some(Tie { kind: TO_MODRINTH, ask: "https://api.modrinth.com/v2/project/$n", open: "https://$w$n", short: n.clone() })
+    } }
+    if github_at(s, i) is .Some(t) { return .Some(move t) }
+    if video_at(s, i) is .Some(t) { return .Some(move t) }
+    for w in YOUTUBE_LINKS { if says_at(s, i, w) {
+        let n: str = name_from(s, i + w.len(), "-_.")
+        if n.is_empty() { return .None }
+        let at: str = "${w["youtube.com/".len()..]}$n"
+        return .Some(Tie { kind: TO_YOUTUBE, ask: "$YOUTUBE_ASK$at?hl=en", open: "https://www.youtube.com/$at", short: if at.starts_with("@") { at.clone() } else { n.clone() } })
+    } }
+    .None
+}
+
+/// The links in a text that get a card, each once, with or without `https://`.
+pub fn ties_of(s: str) -> Vec<Tie> {
+    let out: Vec<Tie> = []
+    if !s.contains("/") { return out }
+    let i: u64 = 0
+    while i < s.len() && out.len() < CARDS_MOST {
+        let c: u8 = low(s.byte(i))
+        if (c == 100 || c == 103 || c == 109 || c == 121) && site_at(s, i) {
+            if tie_at(s, i) is .Some(t) {
+                let had: bool = false
+                for o in out { if o.ask == t.ask { had = true } }
+                if !had { out.push(move t) }
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// `940`, `7.3K`, `875K`, `2.5M`. Never more than there are.
+pub fn brief(n: i64) -> str {
+    for (unit, name) in [(1_000_000_000i64, "B"), (1_000_000, "M"), (1_000, "K")] {
+        if n >= unit * 100 { return "${n / unit}$name" }
+        if n >= unit { let t: i64 = n * 10 / unit; return if t % 10 == 0 { "${t / 10}$name" } else { "${t / 10}.${t % 10}$name" } }
+    }
+    "$n"
+}
+
+/// What a YouTube channel's page says about it, out of almost a megabyte. The worker does this, so that only
+/// a line goes on to the app. Other channels on the page have their numbers in other places.
+pub fn channel_digest(page: str) -> str {
+    let o: J = json_obj()
+    o.set("name", json_say(unhtml(upto(past(page, "property=\"og:title\" content=\"") ?? "", "\""))))
+    o.set("picture", json_say(upto(past(page, "property=\"og:image\" content=\"") ?? "", "\"").replace("=s900-", "=s176-")))
+    for (mark, end) in [("metadataParts\\x22:\\x5b\\x7b\\x22text\\x22:\\x7b\\x22content\\x22:\\x22", "\\x22"), ("\"metadataParts\":[{\"text\":{\"content\":\"", "\"")] {
+        let first: bool = true
+        for x in page.split(mark) {
+            if first { first = false; continue }
+            let t: str = upto(x, end)
+            if t.len() < 40 && t.contains(" subscriber") { o.set("subscribers", json_say(t)) }
+        }
+    }
+    o.write()
+}
+priv fn unhtml(s: str) -> str { s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+
+/// An issue the backend knows, from whatever is loaded: no need to ask GitHub, and it works for private ones.
+fn issue_known(d: Data, t: Tie) -> view J {
+    let at: str = t.ask["https://api.github.com/repos/".len()..].clone()
+    for x in 0..d.docs.len() {
+        let list: bool = d.docs[x].path.starts_with("/issues")
+        if !list && !d.docs[x].path.starts_with("/tickets/") { continue }
+        let all: view Vec<J> = if list { d.docs[x].v.l("items") } else { d.docs[x].v.l("issues") }
+        for q in all { if q.n("number") > 0 && !q.s("title").is_empty() && ascii_same("${q.s("repo")}/issues/${q.n("number")}", at) { return q } }
+    }
+    d.none
+}
+/// How an issue or a pull request stands: a word, its colour and its sign.
+fn issue_stands(d: Data, t: Tie) -> (str, u8, u32) {
+    let k: view J = issue_known(d, t)
+    if !k.s("title").is_empty() { let s: str = k.o("state"); return (issue_state(s), issue_tone(s), if s == "open" || s == "draft" { I_CIRCLE_DOT } else if s == "closed_completed" { I_CIRCLE_CHECK } else { I_CIRCLE_X }) }
+    let v: view J = d.doc(t.ask)
+    let open: bool = v.s("state") == "open"
+    if v.has("pull_request") {
+        if v.has("pull_request.merged_at") { return ("Merged", FROST, I_GIT_MERGE) }
+        return if open { (if v.b("draft") { "Draft" } else { "Open" }, if v.b("draft") { PLAIN } else { GOOD }, I_GIT_PULL_REQUEST) } else { ("Closed", BAD, I_GIT_PULL_REQUEST) }
+    }
+    if open { return ("Open", GOOD, I_CIRCLE_DOT) }
+    match v.s("state_reason") { "not_planned" => ("Not planned", PLAIN, I_CIRCLE_X), "duplicate" => ("Duplicate", PLAIN, I_CIRCLE_X), _ => if v.s("state").is_empty() { ("", PLAIN, I_CIRCLE_DOT) } else { ("Closed", FROST, I_CIRCLE_CHECK) } }
+}
+
+/// What a card says: the name, the numbers below it, and the picture's address if there is one.
+pub fn tie_words(d: Data, t: Tie) -> (str, str, str) {
+    if t.kind == TO_ISSUE { let k: view J = issue_known(d, t); if !k.s("title").is_empty() { return (k.o("title"), "${t.short} · ${issue_stands(d, t).0}", "") } }
+    let v: view J = d.doc(t.ask)
+    let status: i64 = 0
+    let waits: bool = true
+    if d.find(t.ask) is .Some(i) { status = d.docs[i].status; waits = d.docs[i].at == 0.0 && d.docs[i].tries == 0 }
+    if waits { return (t.short.clone(), "Loading", "") }
+    let site: str = match t.kind { TO_DISCORD => "Discord server", TO_YOUTUBE => "YouTube channel", TO_VIDEO => "YouTube video", TO_ISSUE => "GitHub issue", TO_REPO => "GitHub repository", _ => "Modrinth project" }
+    if status == 400 && t.kind == TO_VIDEO { status = 404 }
+    if status == 404 { return (t.short.clone(), match t.kind { TO_DISCORD => "This invite has expired or is wrong", TO_YOUTUBE => "No such YouTube channel", TO_VIDEO => "This video is private or gone", TO_ISSUE | TO_REPO => "Private or gone on GitHub", _ => "Not on Modrinth" }, "") }
+    match t.kind {
+        TO_DISCORD => {
+            if !v.has("guild.name") { return (t.short.clone(), site, "") }
+            let icon: str = if v.has("guild.icon") { "https://cdn.discordapp.com/icons/${v.s("guild.id")}/${v.s("guild.icon")}.png?size=128" } else { "" }
+            if !v.has("approximate_member_count") { return (v.o("guild.name"), site, icon) }
+            let all: i64 = v.n("approximate_member_count")
+            let sub: str = "${brief(all)} ${if all == 1 { "member" } else { "members" }}"
+            if v.has("approximate_presence_count") { sub = "${brief(v.n("approximate_presence_count"))} online · $sub" }
+            (v.o("guild.name"), sub, icon)
+        },
+        TO_YOUTUBE => if v.s("name").is_empty() { (t.short.clone(), site, "") } else { (v.o("name"), if v.s("subscribers").is_empty() { site } else { v.o("subscribers") }, v.o("picture")) },
+        TO_VIDEO => (if v.s("title").is_empty() { t.short.clone() } else { v.o("title") }, if v.s("author_name").is_empty() { site } else { v.o("author_name") }, "https://i.ytimg.com/vi/${t.short}/mqdefault.jpg"),
+        TO_ISSUE => if v.s("title").is_empty() { (t.short.clone(), site, "") } else { (v.o("title"), "${t.short} · ${issue_stands(d, t).0}", "") },
+        TO_REPO => {
+            if v.s("name").is_empty() { return (t.short.clone(), site, "") }
+            let n: i64 = v.n("stargazers_count")
+            (v.o("name"), "${v.s("owner.login")} · ${brief(n)} ${if n == 1 { "star" } else { "stars" }}", v.o("owner.avatar_url"))
+        },
+        _ => {
+            if v.s("title").is_empty() { return (t.short.clone(), site, "") }
+            let n: i64 = v.n("downloads")
+            (v.o("title"), "${brief(n)} ${if n == 1 { "download" } else { "downloads" }}", v.o("icon_url"))
+        },
+    }
+}
+
+/// The same card a log has, with the server's, channel's or mod's own picture.
+pub fn Ui.link_card(mut u: Ui, d: Data, t: Tie, ours: bool, shift: f32) needs { Canvas } {
+    let l: Look = u.look
+    if t.kind == TO_VIDEO { u.video_card(d, t, ours, shift); return }
+    let y: f32 = u.y
+    let w: f32 = std.num.min(u.wide - shift, 300.0)
+    let h: f32 = 58.0
+    u.y += h + 9.0
+    if u.sees(y - 900.0, 2100.0) && (t.kind != TO_ISSUE || issue_known(d, t).s("title").is_empty()) { u.need(t.ask, 1800.0) }
+    if !u.sees(y, h) { return }
+    let (name, sub, face) = tie_words(d, t)
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+    let me: u64 = key_n("tie:${t.ask}", y.to_i64().to_u64())
+    if u.tap(me, x, y, w, h) { u.acts.push(.Open(t.open.clone())) }
+    Canvas.rect(x, y, w, h, 18.0, l.card)
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, y, w, h, 18.0, faint(l.ink, 0.08 * g)) }
+    let pic: u64 = if face.starts_with("https://") { let (p, _, _, _) = u.photo(d, face); p } else { 0 }
+    if pic != 0 { Canvas.image(pic, x + 12.0, y + h / 2.0 - 18.0, 36.0, 36.0, if t.kind == TO_MODRINTH || t.kind == TO_REPO { 10.0 } else { 18.0 }) }
+    else if t.kind == TO_ISSUE { let (_, tone, sign) = issue_stands(d, t); u.disc(sign, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(tone), l.fore(tone)) }
+    else { u.disc(match t.kind { TO_DISCORD => I_DISCORD, TO_YOUTUBE => I_PLAY, _ => I_PACKAGE }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(INFO), l.fore(INFO)) }
+    let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
+    let _ = u.line(sub, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
+    Canvas.icon(I_EXTERNAL_LINK, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim)
+}
+
+/// A video is known by its picture, so it gets a wider one, and two lines for its name.
+priv fn Ui.video_card(mut u: Ui, d: Data, t: Tie, ours: bool, shift: f32) needs { Canvas } {
+    let l: Look = u.look
+    let y: f32 = u.y
+    let w: f32 = std.num.min(u.wide - shift, 320.0)
+    let h: f32 = std.num.max(74.0, 22.0 + 52.0 * l.font)
+    u.y += h + 9.0
+    if u.sees(y - 900.0, 2100.0) { u.need(t.ask, 86400.0) }
+    if !u.sees(y, h) { return }
+    let (name, sub, face) = tie_words(d, t)
+    let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
+    let me: u64 = key_n("tie:${t.ask}", y.to_i64().to_u64())
+    if u.tap(me, x, y, w, h) { u.acts.push(.Open(t.open.clone())) }
+    Canvas.rect(x, y, w, h, 18.0, l.card)
+    let g: f32 = u.glow(me)
+    if g > 0.01 { Canvas.rect(x, y, w, h, 18.0, faint(l.ink, 0.08 * g)) }
+    let pic: u64 = if face.is_empty() { 0 } else { let (p, _, _, _) = u.photo(d, face); p }
+    let (px, py): (f32, f32) = (x + 10.0, y + h / 2.0 - 27.0)
+    if pic != 0 { Canvas.image(pic, px, py, 96.0, 54.0, 11.0) } else { Canvas.rect(px, py, 96.0, 54.0, 11.0, l.high) }
+    if pic != 0 { Canvas.rect(px + 36.0, py + 15.0, 24.0, 24.0, 12.0, 0x00000099) }
+    Canvas.icon(I_PLAY, px + 42.0, py + 20.5, 13.0, if pic != 0 { 0xFFFFFFFF } else { l.dim })
+    let room: f32 = w - 132.0
+    let s: str = u.fit(name, 13.5, SEMI, room * 1.8)
+    let b: u64 = u.lay(key("vid $s"), s, room, 13.5, SEMI, false)
+    let high: f32 = u.blocks[b].h + 18.0 * l.font
+    let top: f32 = y + (h - high) / 2.0
+    u.block(b, x + 118.0, top, LEFT, l.ink)
+    let _ = u.line(sub, x + 118.0, top + u.blocks[b].h + 10.0 * l.font, room, 12.0, REG, l.dim)
+}
+
+test "links that get a card" {
+    let t: Vec<Tie> = ties_of("join https://discord.gg/Abc-1, see modrinth.com/mod/sodium/versions and (https://www.youtube.com/@Some.One).")
+    assert t.len() == 3
+    assert t[0].open == "https://discord.gg/Abc-1" && t[0].ask == "https://discord.com/api/v10/invites/Abc-1?with_counts=true"
+    assert t[1].ask == "https://api.modrinth.com/v2/project/sodium" && t[1].open == "https://modrinth.com/mod/sodium"
+    assert t[2].ask == "https://m.youtube.com/@Some.One?hl=en" && t[2].short == "@Some.One"
+    assert ties_of("discord.gg/a discord.gg/a DISCORD.GG/a").len() == 1
+    assert ties_of("https://discord.com/invite/xyz")[0].open == "https://discord.gg/xyz"
+    assert ties_of("https://m.youtube.com/channel/UC123")[0].open == "https://www.youtube.com/channel/UC123"
+    assert ties_of("discord.gg/a discord.gg/b discord.gg/c discord.gg/d").len() == 3
+    // Other sites, other pages and links inside links.
+    for s in ["https://notdiscord.gg/a", "https://example.org/discord.gg/a", "https://discord.gg.example.org/a", "me@discord.gg/a", "https://discord.gg/", "https://discord.com/channels/1/2",
+        "https://youtube.com/watch?v=abc", "https://modrinth.com/mods", "https://modrinth.com/user/a", "https://youtube.com/@\u{e9}t\u{e9}", "no links", ""] { assert ties_of(s).is_empty() }
+}
+
+test "videos and GitHub links" {
+    for s in ["https://youtu.be/4CCNFVvMzKY", "https://youtu.be/4CCNFVvMzKY?si=abc", "youtube.com/watch?v=4CCNFVvMzKY", "https://www.youtube.com/watch?app=desktop&v=4CCNFVvMzKY.", "https://m.youtube.com/shorts/4CCNFVvMzKY", "(https://youtube.com/live/4CCNFVvMzKY)"] {
+        let t: Vec<Tie> = ties_of(s)
+        assert t.len() == 1 && t[0].kind == TO_VIDEO && t[0].short == "4CCNFVvMzKY" && t[0].open == "https://www.youtube.com/watch?v=4CCNFVvMzKY"
+    }
+    assert ties_of("https://youtu.be/4CCNFVvMzKY?si=x&t=92 ok")[0].open == "https://www.youtube.com/watch?v=4CCNFVvMzKY&t=92"
+    let t: Vec<Tie> = ties_of("https://github.com/Polyfrost/Polydium/issues/400#issuecomment-1, github.com/CaffeineMC/sodium/pull/4064/files https://github.com/Polyfrost/OneConfig.git")
+    assert t.len() == 3
+    assert t[0].kind == TO_ISSUE && t[0].ask == "https://api.github.com/repos/Polyfrost/Polydium/issues/400" && t[0].open == "https://github.com/Polyfrost/Polydium/issues/400#issuecomment-1" && t[0].short == "Polydium #400"
+    assert t[1].ask == "https://api.github.com/repos/CaffeineMC/sodium/issues/4064" && t[1].open == "https://github.com/CaffeineMC/sodium/pull/4064/files"
+    assert t[2].kind == TO_REPO && t[2].ask == "https://api.github.com/repos/Polyfrost/OneConfig"
+    for s in ["https://github.com/Polyfrost", "https://github.com/a/b/blob/main/x.kt", "https://github.com/a/b/issues", "https://github.com/a/b/issues/new", "https://github.com/user-attachments/assets/1", "https://gist.github.com/a/b", "https://youtu.be/short", "https://youtube.com/watch?list=4CCNFVvMzKY", "https://github.com/"] { assert ties_of(s).is_empty() }
+}
+
+test "short numbers" {
+    for (n, s) in [(0i64, "0"), (999, "999"), (1000, "1K"), (7372, "7.3K"), (99_999, "99.9K"), (875_400, "875K"), (999_999, "999K"), (2_513_172, "2.5M"), (184_000_000, "184M"), (1_200_000_000, "1.2B")] { assert brief(n) == s }
+}
+
+test "a channel's page" {
+    let mark: str = "\\x22metadataParts\\x22:\\x5b\\x7b\\x22text\\x22:\\x7b\\x22content\\x22:\\x22"
+    let page: str = "<meta property=\"og:title\" content=\"Tom &amp; Co\"><meta property=\"og:image\" content=\"https://yt3.googleusercontent.com/x=s900-c\">{${mark}11K views\\x22\\x7d ${mark}@tom\\x22 text\\x22:\\x2264M subscribers\\x22 ${mark}7.37K subscribers\\x22\\x7d"
+    let v: J = parsed(channel_digest(page))
+    assert v.s("name") == "Tom & Co" && v.s("subscribers") == "7.37K subscribers" && v.s("picture") == "https://yt3.googleusercontent.com/x=s176-c"
+    let none: J = parsed(channel_digest("<html>Before you continue"))
+    assert none.s("name").is_empty() && none.s("subscribers").is_empty()
+}

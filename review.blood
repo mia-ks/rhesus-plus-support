@@ -32,7 +32,7 @@ fn review_about(r: J) -> str {
     if r.has("model") { out.push(r.o("model")) }
     if r.has("prompt_version") { out.push("prompt ${r.s("prompt_version")}") }
     if r.has("resolution") { out.push("resolved: ${resolution_label(r.o("resolution"))}") }
-    if r.has("rating") { out.push(if r.n("rating") > 0 { "player said thumbs up" } else { "player said thumbs down" }) }
+    if r.has("rating") { out.push(if r.n("rating") <= 0 { "player said thumbs down" } else if r.s("source") == "thumbs_down" { "player later changed it to thumbs up" } else { "player said thumbs up" }) }
     let s: str = ""
     for x in out { if !s.is_empty() { s.push(" · ") }; s.push(x) }
     s
@@ -352,6 +352,7 @@ test "what a review says" {
     let r: J = parsed("{\"persona\":\"Frost\",\"arm\":\"F\",\"model\":\"m-1\",\"prompt_version\":\"agent-v7\",\"resolution\":\"third_party_mod\",\"rating\":1}")
     assert review_about(r) == "Frost · Arm F · m-1 · prompt agent-v7 · resolved: Third-party mod · player said thumbs up"
     assert review_about(parsed("{\"persona\":null,\"rating\":-1}")) == "player said thumbs down"
+    assert review_about(parsed("{\"source\":\"thumbs_down\",\"rating\":1}")) == "player later changed it to thumbs up"
     assert fix_kind("Macro edit: quotes the article") == "Macro edit"
     assert fix_words("Macro edit: quotes the article") == "quotes the article"
     assert fix_kind("Rule") == "Rule"

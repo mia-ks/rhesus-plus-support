@@ -79,7 +79,8 @@ priv fn Ui.finding(mut u: Ui, id: u64, text: str, more: str, n: u64, line: u64, 
     let y: f32 = u.y
     u.y += h + (if i + 1 == of { 0.0 } else { 2.5 })
     if !u.sees(y, h) { return }
-    if u.tap(id, u.x, y, u.wide, h) { u.open_at(line) }
+    let hit: u8 = u.tap_hold(id, u.x, y, u.wide, h)
+    if hit == 1 { u.open_at(line) } else if hit == 2 { u.acts.push(.Copy(if more.is_empty() { text.clone() } else { "$text\n$more" })) }
     u.card(u.x, y, u.wide, h, i, of, l.card)
     u.shine(id, u.x, y, u.wide, h, i, of)
     u.block(a, u.x + 16.0, y + 12.0, LEFT, l.ink)
@@ -87,6 +88,31 @@ priv fn Ui.finding(mut u: Ui, id: u64, text: str, more: str, n: u64, line: u64, 
     let cy: f32 = y + h - 10.0 - 7.0 * l.font
     u.mid("Line ${grouped("$line")}${if n > 1 { " · $n times" } else { "" }}", u.x + 16.0, cy, 11.5, if n > 1 { SEMI } else { REG }, LEFT, l.dim)
     Canvas.icon(I_CHEVRON_RIGHT, u.x + u.wide - 28.0, cy - 7.0, 14.0, l.dim)
+}
+
+/// The lines that matter as the backend's AI sees them. It's only asked when somebody wants to know.
+priv fn Ui.ai_notes(mut u: Ui, d: Data, fid: str) needs { Canvas } {
+    let path: str = "/attachments/$fid/notes"
+    let me: str = "notes:$fid"
+    if !u.on(me) && !d.has(path) {
+        u.gap(8.0)
+        if u.button(key("lg.ai"), "AI notes on this log", .Some(I_SPARKLES), u.x, u.y, u.wide, 46.0, GREY, false) { u.set(me, "1"); u.moving = true }
+        u.gap(50.0)
+        return
+    }
+    u.need(path, 1.0e9)
+    u.title("AI notes")
+    if !d.has(path) {
+        if !d.bad(path).is_empty() { u.failed(d, path); return }
+        let _ = u.row(key("lg.ai.w"), Row { title: "Reading the log", sub: "This can take a minute", icon: .Some(I_SPARKLES), tone: FROST, arrow: false, busy: true }, 0, 1)
+        return
+    }
+    let v: view J = d.doc(path)
+    let all: view Vec<J> = v.l("notes")
+    if all.is_empty() { let _ = u.row(key("lg.ai.n"), Row { title: "Nothing in this log stands out", icon: .Some(I_SPARKLES), tone: FROST, arrow: false }, 0, 1) }
+    for i in 0..all.len() { u.finding(key_n("lg.ai", i + 1), all[i].o("reason"), "", 1, std.num.max(all[i].n("line"), 1).to_u64(), i, all.len()) }
+    u.gap(7.0)
+    u.para("They can be wrong.${if v.b("partial") { " The log is long, so only its start, end and errors were read." } else { "" }}", 12.5, REG, LEFT, u.look.dim)
 }
 
 /// How the game went down, in red and before everything else.
@@ -111,7 +137,14 @@ priv fn Ui.crash_card(mut u: Ui, g: Digest) needs { Canvas } {
     u.y += h
     if !u.sees(y, h) { return }
     let me: u64 = key("lg.crash")
-    if u.tap(me, u.x, y, u.wide, h) { u.open_at(if g.thrown.line > 0 { g.thrown.line } else { g.crash.line }) }
+    let hit: u8 = u.tap_hold(me, u.x, y, u.wide, h)
+    if hit == 1 { u.open_at(if g.thrown.line > 0 { g.thrown.line } else { g.crash.line }) }
+    else if hit == 2 {
+        let all: str = g.crash.text.clone()
+        for q in [g.thrown.text.clone(), if g.cause.text.is_empty() { "" } else { "Caused by: ${g.cause.text}" }, sus.clone()] { if !q.is_empty() { all.push("\n$q") } }
+        for c in g.calls { all.push("\n  at ${c.text}") }
+        u.acts.push(.Copy(move all))
+    }
     Canvas.rect(u.x, y, u.wide, h, 22.0, l.bad)
     let k: f32 = u.glow(me)
     if k > 0.01 { Canvas.rect(u.x, y, u.wide, h, 22.0, faint(l.ink, 0.07 * k)) }
@@ -141,7 +174,8 @@ priv fn Ui.mods(mut u: Ui, id: str, title: str, all: Vec<Said>, sign: u32, tone:
         let at: f32 = y + head + j.to_f32() * lead
         if !u.sees(at, lead) { continue }
         let me: u64 = key_n(id, j + 1)
-        if u.tap(me, u.x, at, u.wide, lead) { u.open_at(all[j].line) }
+        let hit: u8 = u.tap_hold(me, u.x, at, u.wide, lead)
+        if hit == 1 { u.open_at(all[j].line) } else if hit == 2 { u.acts.push(.Copy(all[j].text.clone())) }
         let g: f32 = u.glow(me)
         if g > 0.01 { Canvas.rect(u.x + 5.0, at, u.wide - 10.0, lead, 9.0, faint(l.ink, 0.08 * g)) }
         let own: str = upto(all[j].text, " (")
@@ -208,6 +242,8 @@ pub fn page_log(mut u: Ui, d: Data, p: Page) needs { Canvas } {
         if g.closed { let _ = u.banner(key("lg.ok"), "", "No crash. The game was closed normally.", I_CIRCLE_CHECK, GOOD, "", false) }
         else { let _ = u.banner(key("lg.cut"), "", "No crash and no shutdown at the end. The game was still running, froze or was killed.", I_CIRCLE_ALERT, NOTE, "", false) }
     }
+
+    if !f.s("id").is_empty() { u.ai_notes(d, fid) }
 
     if g.hard > 0 { u.title("Computer"); u.some_facts("lg.hard", g, 0, g.hard) }
 

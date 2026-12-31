@@ -360,7 +360,10 @@ pub fn sheet_message(mut u: Ui, d: Data, at: str) needs { Canvas } {
     u.sheet_title(if contact { player(t) } else if m.s("author_name").is_empty() { frost(t) } else { m.o("author_name") }, "${date_time(iso(m.o("created_at")))} · ${channel_label(m.o("channel"))}")
     let rows: Vec<(str, Row)> = []
     rows.push(("copy", act_row("Copy text", "", I_COPY, INFO)))
-    rows.push(("quote", act_row("Quote in the box", "", I_REPLY, INFO)))
+    let english: str = if d.in_english(id, m) is .Some((s, _)) { s } else { "" }
+    if !english.is_empty() { rows.push(("english", act_row("Copy translation", "", I_LANGUAGES, INFO))) }
+    if m.at("reply_to_id").is_some() && !gone && (t.b("can_manage") || t.b("can_note")) { rows.push(("reply to", act_row("Reply to this message", "", I_REPLY, INFO))) }
+    rows.push(("quote", act_row("Quote the text in the box", "", I_MESSAGE_SQUARE, INFO)))
     let was: str = ""
     for e in t.l("events") { if e.s("kind") == "edit" && e.s("data.message_id") == n { was = e.o("data.previous") } }
     if team && !gone && (d.can(P_ADMIN) || own && t.b("can_note")) { rows.push(("edit", act_row("Edit", "", I_PENCIL, INFO))) }
@@ -373,7 +376,8 @@ pub fn sheet_message(mut u: Ui, d: Data, at: str) needs { Canvas } {
         if !u.row(key_s("m", what), rows[i].1.clone(), i, c) { continue }
         match what {
             "copy" => { u.acts.push(.Copy(m.o("content"))); u.acts.push(.Shut) },
-            "quote" => { u.acts.push(.Shut); u.acts.push(.Do { what: "quote", id: at.clone() }) },
+            "english" => { u.acts.push(.Copy(english.clone())); u.acts.push(.Shut) },
+            "quote" | "reply to" => { u.acts.push(.Shut); u.acts.push(.Do { what: what.clone(), id: at.clone() }) },
             "edit" => { u.set("edit.text", m.o("content")); u.acts.push(.Shut); u.sheet("edit", at) },
             _ => { u.acts.push(.Shut); u.sheet(what, at) },
         }

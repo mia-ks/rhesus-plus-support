@@ -37,6 +37,8 @@ pub struct Data {
     /// The names of the changes on their way.
     busy: Vec<str>
     sending: Vec<Sending>
+    /// Pictures we sent: the backend's names for them, and where they are on the phone.
+    twins: Map<str, str>
     /// What Frost is doing in a ticket right now, by ticket, and when it said so.
     steps: Map<str, str>
     /// Pictures by address: the phone's own number for each, its size, and whether it's still coming.
@@ -62,7 +64,7 @@ pub const P_REPORTS: u64 = 24
 pub const P_ISSUES: u64 = 26
 
 pub fn Data.new() -> Data {
-    Data { docs: [], me: json_nil(), perms: 0, user: 0, busy: [], sending: [], steps: Map.new<str, str>(), photos: [], live: false, retry: 0.0, env: "", none: json_nil() }
+    Data { docs: [], me: json_nil(), perms: 0, user: 0, busy: [], sending: [], twins: Map.new<str, str>(), steps: Map.new<str, str>(), photos: [], live: false, retry: 0.0, env: "", none: json_nil() }
 }
 
 pub fn Data.can(d: Data, bit: u64) -> bool { (d.perms & 1) != 0 || (d.perms >> bit) & 1 == 1 }
@@ -87,7 +89,10 @@ pub fn Data.sent(d: Data, key: str) -> bool { for k in d.busy { if k == key { re
 /// Some of these start with this.
 pub fn Data.sent_any(d: Data, start: str) -> bool { for k in d.busy { if k.starts_with(start) { return true } }; false }
 
-pub fn Data.spoil(mut d: Data, start: str) { for i in 0..d.docs.len() { if d.docs[i].path.starts_with(start) { d.docs[i].stale = true; d.docs[i].tries = 0; d.docs[i].next = 0.0 } } }
+/// What the backend works out when it's asked with a POST. Asking costs something, so it isn't asked again just
+/// because something else changed, nor by itself after it failed.
+pub fn is_asked(path: str) -> bool { path.starts_with("/tickets/") && path.ends_with("/translations") || path.starts_with("/attachments/") && path.ends_with("/notes") }
+pub fn Data.spoil(mut d: Data, start: str) { for i in 0..d.docs.len() { if d.docs[i].path.starts_with(start) && (start == "/" || start == d.docs[i].path || !is_asked(d.docs[i].path)) { d.docs[i].stale = true; d.docs[i].tries = 0; d.docs[i].next = 0.0 } } }
 
 /// Lists come bare or as `{items, next}`.
 pub fn J.items(v: J) -> view Vec<J> { if v.kind == LIST { return v.kids }; v.l("items") }
