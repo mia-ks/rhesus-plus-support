@@ -275,7 +275,8 @@ priv fn Desk.obey(mut d: Desk, l: Letter) needs { All, std.Unsafe } {
             j_do(env, d.clip, c"setPrimaryClip", c"(Landroid/content/ClipData;)V", [c])
         },
         N_ASK => j_do(env, h.me, c"requestPermissions", c"([Ljava/lang/String;I)V", [j_texts(env, ["android.permission.READ_MEDIA_IMAGES", "android.permission.READ_MEDIA_VISUAL_USER_SELECTED", "android.permission.READ_EXTERNAL_STORAGE"]), ji(1)]),
-        N_BUZZ => { let _ = j_yes(env, d.decor, c"performHapticFeedback", c"(I)Z", [l.a]) },
+        // Android HapticFeedbackConstants: LONG_PRESS = 0, VIRTUAL_KEY = 1; flag 1 = FLAG_IGNORE_VIEW_SETTING.
+        N_BUZZ => { let c: i32 = if l.a == 2 { 0 } else { l.a.to_i32() }; let _ = j_yes(env, d.decor, c"performHapticFeedback", c"(II)Z", [ji(c), ji(1)]) },
         N_LIGHT => j_do(env, d.decor, c"setKeepScreenOn", c"(Z)V", [l.a]),
         N_HOME => { let _ = j_yes(env, h.me, c"moveTaskToBack", c"(Z)Z", [1]) },
         // Dark or light icons in the status and navigation bars.

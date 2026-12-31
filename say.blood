@@ -167,9 +167,20 @@ pub fn Ui.say_panel(mut u: Ui, d: Data, t: J, id: str, low: f32) needs { Canvas 
         if on { u.mid(word, x + 37.0, cy, 14.0, BOLD, LEFT, ink) }
         x += w + 6.0
     }
-    if u.knob(key("sy.more"), I_ELLIPSIS, u.w - 34.0, cy, 18.0, 21.0, 0, l.dim) { u.sheet("send", id) }
-    let whom: str = match mode { "note" => "Only staff see this", "whisper" => "Only staff and ${frost(t)}", _ => if m.closed { "Closed, notes only" } else if t.s("ownership") == "agent" { "Takes it from ${frost(t)}" } else { "Visible to ${player(t)}" } }
-    let _ = u.line(whom, x + 4.0, cy, u.w - 60.0 - x, 12.5, REG, if mode == "reply" && (m.closed || t.s("ownership") == "agent") { l.on_note } else { l.dim })
+    let rx: f32 = u.w - 14.0
+    if t.b("can_manage") {
+        if u.knob(key("sy.requests"), I_LIST_CHECKS, rx - 18.0, cy, 18.0, 18.0, l.high, l.dim) { u.sheet("requests", id) }
+        rx -= 42.0
+    }
+    if t.b("can_note") && !solved(t) {
+        let esc: bool = t.has("escalated_at")
+        if u.knob(key("sy.escalate"), I_CHEVRONS_UP, rx - 18.0, cy, 18.0, 18.0, if esc { l.back(FROST) } else { l.high }, if esc { l.fore(FROST) } else { l.dim }) { u.sheet("escalate", id) }
+        rx -= 42.0
+    }
+    if t.b("can_manage") && t.s("status") != "closed" {
+        let done: bool = solved(t)
+        if u.knob(key("sy.resolve"), I_CIRCLE_CHECK, rx - 18.0, cy, 18.0, 18.0, if done { l.back(GOOD) } else { l.high }, if done { l.fore(GOOD) } else { l.dim }) { u.sheet("resolve", id) }
+    }
     y += 54.0
 
     let using: str = u.get("macro:$id").to_owned()
@@ -202,7 +213,7 @@ pub fn Ui.say_panel(mut u: Ui, d: Data, t: J, id: str, low: f32) needs { Canvas 
     Canvas.rect(bx, y, bw, h, 23.0, if l.dark { l.bg } else { l.card })
     if u.knob(key("sy.macro"), I_ZAP, bx + bw - 23.0, plus, 18.0, 19.0, 0, l.main) { u.sheet("macros", id) }
     let lead: f32 = 15.0 * 1.4 * l.font
-    let hint: str = match mode { "note" => "Note for the team", "whisper" => "Tell ${frost(t)} something", _ => "Message…" }
+    let hint: str = match mode { "note" => "Note for the team", "whisper" => "Tell ${frost(t)} something", _ => if m.closed { "Closed, notes only" } else { "Message…" } }
     u.words(name, hint, bx + 17.0, y + (BOX - lead) / 2.0, bw - 17.0 - 44.0, h - (BOX - lead), 15.0, 0)
 
     let ready: bool = (!u.get(name).trim().is_empty() || u.picked(id) > 0) && !(mode == "reply" && m.closed)

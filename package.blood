@@ -1,7 +1,7 @@
 /// `support`: a phone client for the Polyfrost Plus support desk, in nothing but Blood.
 Package {
     name: "support"
-    version: "0.7.0"
+    version: "0.7.1"
     entry: "support.main"
     ffi: Ffi {
         symbols: [

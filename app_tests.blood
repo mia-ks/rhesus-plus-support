@@ -1192,3 +1192,69 @@ test "marking text in a log" {
         assert !a.ui.reader.pick.on && a.pages[a.pages.len() - 1].name == "file"
     }
 }
+
+/// Ticket link points at plus-admin, composer has ask-dev/ask-files instead of `...`,
+/// and Ticket actions has the inline Hand to Frost button without the moved/removed rows.
+test "ticket link, composer shortcuts, and actions menu" {
+    provide { std.sys.Host, Canvas.Blank } {
+        let r: Mock = Mock { all: t_answers()?, odds: 0, empty: false, dice: Dice { s: 9 }, box: no_box() }
+        let a: App = t_start(411.0, true)
+        for i in 0..3 { t_step(mut a, mut r, 0.1) }
+        let id: str = "6513270e-269e-4d37-b2a7-4de452e6b438"
+        assert ticket_link(id) == "https://plus-admin.polyfrost.org/#/support/tickets/$id"
+        a.go("ticket", id)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        // Composer has Ask a developer and Ask for files, and no `...` button.
+        let has_more: bool = false
+        for s in a.ui.spots { if s.id == key("sy.more") { has_more = true } }
+        assert !has_more
+        assert t_press(mut a, mut r, key("sy.resolve"))
+        assert a.sheets.len() == 1 && a.sheets[0].name == "resolve"
+        a.back()
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        assert t_press(mut a, mut r, key("sy.escalate"))
+        assert a.sheets.len() == 1 && a.sheets[0].name == "escalate"
+        a.back()
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        assert t_press(mut a, mut r, key("sy.requests"))
+        assert a.sheets.len() == 1 && a.sheets[0].name == "requests"
+        a.back()
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        // Ticket actions drops moved/redundant rows and exposes Hand to Frost on Owner.
+        a.sheet("actions", id)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        let bad_row: bool = false
+        for s in a.ui.spots {
+            if s.id == key_s("a", "resolve") || s.id == key_s("a", "escalate") || s.id == key_s("a", "requests") || s.id == key_s("a", "details") { bad_row = true }
+        }
+        assert !bad_row
+        assert t_press(mut a, mut r, key("a.frost"))
+        assert a.sheets.len() == 2 && a.sheets[1].name == "hand back"
+        // Back from a submenu returns to Ticket actions instead of chat.
+        a.back()
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        assert a.sheets.len() == 1 && a.sheets[0].name == "actions"
+        assert t_press(mut a, mut r, key_s("a", "fields"))
+        assert a.sheets.len() == 2 && a.sheets[1].name == "fields"
+        a.back()
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        assert a.sheets.len() == 1 && a.sheets[0].name == "actions"
+        a.back()
+        for i in 0..6 { t_step(mut a, mut r, 0.1) }
+        assert a.sheets.is_empty()
+        // Copying link from quick sheet copies the plus-admin URL.
+        a.sheet("quick", id)
+        for i in 0..5 { t_step(mut a, mut r, 0.1) }
+        let copied: str = ""
+        for s in a.ui.spots {
+            if s.id == key_s("q", "copy") {
+                a.touch(0, (s.x + 12.0).to_f64(), (s.y + 12.0).to_f64(), a.mono())
+                a.touch(2, (s.x + 12.0).to_f64(), (s.y + 12.0).to_f64(), a.mono())
+                break
+            }
+        }
+        a.draw(a.mono() + 0.016)
+        for x in a.out { match x { .Copy(u) => { copied = u.clone() }, _ => {} } }
+        assert copied == "https://plus-admin.polyfrost.org/#/support/tickets/$id"
+    }
+}

@@ -27,6 +27,8 @@ pub fn Ui.finish(mut u: Ui, word: str, style: u8, ready: bool, busy: bool) -> bo
     hit
 }
 priv fn act_row(title: str, sub: str, icon: u32, tone: u8) -> Row { Row { title: title.clone(), sub: sub.clone(), icon: .Some(icon), tone } }
+priv fn do_row(title: str, sub: str, icon: u32, tone: u8) -> Row { Row { title: title.clone(), sub: sub.clone(), icon: .Some(icon), tone, arrow: false } }
+pub fn ticket_link(id: str) -> str { "https://plus-admin.polyfrost.org/#/support/tickets/$id" }
 
 /// Loads the ticket a sheet is about, when its row was held before it was ever opened.
 priv fn Ui.about(mut u: Ui, d: Data, id: str) -> bool needs { Canvas } {
@@ -44,20 +46,20 @@ pub fn sheet_quick(mut u: Ui, d: Data, id: str) needs { Canvas } {
     u.peek(d, id, 40.0)
     let rows: Vec<(str, Row)> = []
     let manage: bool = d.can(P_MANAGE)
-    if manage && t.s("ownership") == "up_for_grabs" { rows.push(("claim", act_row("Claim", "", I_HAND, INFO))) }
-    if manage && !solved(t) && !mine(d, t) && t.s("ownership") != "up_for_grabs" { rows.push(("take", act_row("Take over", "", I_USER_PLUS, INFO))) }
-    if manage && t.s("ownership") == "agent" && !solved(t) { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, act_row(if still { "Let Frost carry on" } else { "Pause Frost for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
+    if manage && t.s("ownership") == "up_for_grabs" { rows.push(("claim", do_row("Claim", "", I_HAND, INFO))) }
+    if manage && !solved(t) && !mine(d, t) && t.s("ownership") != "up_for_grabs" { rows.push(("take", do_row("Take over", "", I_USER_PLUS, INFO))) }
+    if manage && t.s("ownership") == "agent" && !solved(t) { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, do_row(if still { "Let Frost carry on" } else { "Pause Frost for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
     if manage && !solved(t) { rows.push(("resolve", act_row("Resolve", "", I_CIRCLE_CHECK, GOOD))); rows.push(("snooze", act_row("Snooze", "", I_ALARM_CLOCK, NOTE))) }
-    if manage && mine(d, t) { rows.push(("release", act_row("Release", "", I_USER_MINUS, PLAIN))) }
+    if manage && mine(d, t) { rows.push(("release", do_row("Release", "", I_USER_MINUS, PLAIN))) }
     rows.push(("fields", act_row("Category, tags and priority", "", I_TAG, INFO)))
-    rows.push(("copy", act_row("Copy link", "", I_COPY, PLAIN)))
+    rows.push(("copy", do_row("Copy link", "", I_COPY, PLAIN)))
     let n: u64 = rows.len()
     for i in 0..n {
         let what: str = rows[i].0.clone()
         if !u.row(key_s("q", what), rows[i].1.clone(), i, n) { continue }
         match what {
             "resolve" | "snooze" | "fields" => { u.acts.push(.Shut); u.sheet(what, id) },
-            "copy" => { u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")); u.acts.push(.Shut) },
+            "copy" => { u.acts.push(.Copy(ticket_link(id))); u.acts.push(.Shut) },
             "release" => { u.change(id, "release", "DELETE", "/claim", "", "Released. It's up for grabs again.", ""); u.acts.push(.Shut) },
             _ => { u.handle(t, id, what); u.acts.push(.Shut) },
         }
@@ -71,35 +73,58 @@ pub fn sheet_actions(mut u: Ui, d: Data, id: str) needs { Canvas } {
     let t: view J = d.ticket(id)
     let manage: bool = t.b("can_manage")
     let (own, _) = owner_word(d, t)
-    let rows: Vec<(str, Row)> = []
-    if manage { rows.push(("owner", act_row("Owner", own, I_USER, INFO))) }
-    if manage && t.s("status") != "closed" { rows.push(("resolve", act_row(if solved(t) { "Change resolution or close" } else { "Resolve or close" }, if t.has("resolution") { resolution_label(t.o("resolution")) } else { "" }, I_CIRCLE_CHECK, GOOD))) }
-    if manage && solved(t) && t.s("status") != "closed" { rows.push(("reopen", act_row("Reopen", "", I_ROTATE_CCW, NOTE))) }
-    if manage && !solved(t) { rows.push(("snooze", act_row("Snooze", "Until a time or a release", I_ALARM_CLOCK, NOTE))) }
-    if t.b("can_note") && !solved(t) { rows.push(("escalate", act_row(if t.has("escalated_at") { "Pass the escalation on" } else { "Ask a developer" }, "", I_CHEVRONS_UP, BAD))) }
-    if manage { rows.push(("requests", act_row("Ask for files", "Logs, reports, a spark profile", I_LIST_CHECKS, INFO))) }
-    if manage { rows.push(("fields", act_row("Category, tags and priority", "", I_TAG, INFO))) }
-    if d.views() { rows.push(("watch", act_row(if t.b("watching") { "Stop watching" } else { "Watch this ticket" }, "", if t.b("watching") { I_EYE_OFF } else { I_EYE }, FROST))) }
-    if t.b("can_note") { rows.push(("issue", act_row("GitHub issue", "File a new one or link one", I_CIRCLE_DOT, GOOD))) }
-    if manage { rows.push(("incident", act_row("Add to an incident", "", I_TRIANGLE_ALERT, NOTE))) }
-    if manage { rows.push(("release watch", act_row("Tell the player about a release", "", I_ROCKET, INFO))) }
-    if manage { rows.push(("split", act_row("Move messages to a new ticket", "", I_SPLIT, INFO))) }
-    if manage { rows.push(("merge", act_row("Merge into another ticket", "", I_GIT_MERGE, NOTE))) }
-    rows.push(("details", act_row("Player and device", player(t), I_MONITOR, INFO)))
-    if manage && t.has("contact.id") { rows.push(("privacy", act_row("Block, export or delete", "", I_SHIELD, BAD))) }
-    rows.push(("copy", act_row("Copy link", "", I_COPY, PLAIN)))
-    let n: u64 = rows.len()
-    for i in 0..n {
-        let what: str = rows[i].0.clone()
-        if !u.row(key_s("a", what), rows[i].1.clone(), i, n) { continue }
-        u.acts.push(.Shut)
-        match what {
-            "watch" => { let on: bool = t.b("watching"); u.change(id, "watch", if on { "DELETE" } else { "PUT" }, "/watch", "", if on { "You stopped watching" } else { "You're watching this ticket" }, "") },
-            "reopen" => u.change(id, "reopen", "PUT", "", obj(["status", quote("open")]), "Reopened", ""),
-            "split" => u.set("split:$id", "1"),
-            "details" => u.go("details", id),
-            "copy" => u.acts.push(.Copy("https://plus.polyfrost.org/support/tickets/$id")),
-            _ => { if what == "owner" { u.set("then:$id", "") }; u.sheet(what, id) },
+    let can_frost: bool = manage && t.s("ownership") != "agent" && !solved(t)
+    let g1: Vec<(str, Row)> = []
+    if manage {
+        let r: Row = act_row("Owner", own, I_USER, INFO)
+        if can_frost { r.trail = "        " }
+        g1.push(("owner", move r))
+    }
+    if manage && solved(t) && t.s("status") != "closed" { g1.push(("reopen", do_row("Reopen", "", I_ROTATE_CCW, NOTE))) }
+    if manage { g1.push(("fields", act_row("Category, tags and priority", "", I_TAG, INFO))) }
+    if manage && !solved(t) { g1.push(("snooze", act_row("Snooze", "Until a time or a release", I_ALARM_CLOCK, INFO))) }
+
+    let g2: Vec<(str, Row)> = []
+    if d.views() { g2.push(("watch", do_row(if t.b("watching") { "Stop watching" } else { "Watch this ticket" }, "", if t.b("watching") { I_EYE_OFF } else { I_EYE }, if t.b("watching") { FROST } else { INFO }))) }
+    if t.b("can_note") { g2.push(("issue", act_row("GitHub issue", "File a new one or link one", I_CIRCLE_DOT, INFO))) }
+    if manage { g2.push(("release watch", act_row("Tell the player about a release", "", I_ROCKET, INFO))) }
+
+    let g3: Vec<(str, Row)> = []
+    if manage { g3.push(("split", do_row("Move messages to a new ticket", "", I_SPLIT, INFO))) }
+    if manage { g3.push(("merge", act_row("Merge into another ticket", "", I_GIT_MERGE, INFO))) }
+
+    let g4: Vec<(str, Row)> = []
+    if manage { g4.push(("incident", act_row("Add to an incident", "", I_TRIANGLE_ALERT, NOTE))) }
+    if manage && t.has("contact.id") { g4.push(("privacy", act_row("Block, export or delete", "", I_SHIELD, BAD))) }
+
+    let g5: Vec<(str, Row)> = []
+    g5.push(("copy", do_row("Copy link", "", I_COPY, PLAIN)))
+
+    let groups: Vec<Vec<(str, Row)>> = [move g1, move g2, move g3, move g4, move g5]
+    let shown: bool = false
+    for g in groups {
+        let n: u64 = g.len()
+        if n == 0 { continue }
+        if shown { u.gap(10.0) }
+        shown = true
+        for i in 0..n {
+            let what: str = g[i].0.clone()
+            let y0: f32 = u.y
+            let hit: bool = u.row(key_s("a", what), g[i].1.clone(), i, n)
+            if what == "owner" && can_frost {
+                let h: f32 = u.y - y0 - (if i + 1 == n { 0.0 } else { 2.5 })
+                if u.sees(y0, h) && u.knob(key("a.frost"), I_BOT, u.x + u.wide - 60.0, y0 + h / 2.0, 18.0, 18.0, u.look.back(FROST), u.look.fore(FROST)) {
+                    u.sheet("hand back", id); continue
+                }
+            }
+            if !hit { continue }
+            match what {
+                "watch" => { u.acts.push(.Shut); let on: bool = t.b("watching"); u.change(id, "watch", if on { "DELETE" } else { "PUT" }, "/watch", "", if on { "You stopped watching" } else { "You're watching this ticket" }, "") },
+                "reopen" => { u.acts.push(.Shut); u.change(id, "reopen", "PUT", "", obj(["status", quote("open")]), "Reopened", "") },
+                "split" => { u.acts.push(.Shut); u.set("split:$id", "1") },
+                "copy" => { u.acts.push(.Shut); u.acts.push(.Copy(ticket_link(id))) },
+                _ => { if what == "owner" { u.set("then:$id", "") }; u.sheet(what, id) },
+            }
         }
     }
 }
@@ -114,16 +139,16 @@ pub fn sheet_owner(mut u: Ui, d: Data, id: str) needs { Canvas } {
     u.sheet_title(if waiting { "$owner has this ticket" } else { "Owner" }, if waiting { "Your message is still in the box. Pick how it goes out." } else if t.s("ownership") == "up_for_grabs" { "Nobody has this ticket." } else if mine(d, t) { "You have this ticket." } else { "$owner has this ticket." })
     let rows: Vec<(str, Row)> = []
     if waiting {
-        if byagent { rows.push(("s.whisper", act_row("Send it to $agent instead", "As a whisper. The player won't see it.", I_BOT, FROST))) }
-        else { rows.push(("s.helper", act_row("Send as a helper", "The player sees it. $owner keeps the ticket.", I_REPLY, INFO))) }
-        rows.push(("s.take", act_row("Take over and send", "The ticket becomes yours.", I_USER_PLUS, INFO)))
-        if !byagent { rows.push(("ask", act_row("Ask $owner to hand it over", "Your message stays in the box.", I_ARROW_DOWN_UP, NOTE))) }
-        rows.push(("s.note", act_row("Send as a note", "Only staff see it.", I_LOCK, NOTE)))
+        if byagent { rows.push(("s.whisper", do_row("Send it to $agent instead", "As a whisper. The player won't see it.", I_BOT, FROST))) }
+        else { rows.push(("s.helper", do_row("Send as a helper", "The player sees it. $owner keeps the ticket.", I_REPLY, INFO))) }
+        rows.push(("s.take", do_row("Take over and send", "The ticket becomes yours.", I_USER_PLUS, INFO)))
+        if !byagent { rows.push(("ask", do_row("Ask $owner to hand it over", "Your message stays in the box.", I_ARROW_DOWN_UP, NOTE))) }
+        rows.push(("s.note", do_row("Send as a note", "Only staff see it.", I_LOCK, NOTE)))
     } else {
-        if t.s("ownership") == "up_for_grabs" { rows.push(("claim", act_row("Claim it", "", I_HAND, INFO))) }
-        else if mine(d, t) { rows.push(("release", act_row("Release it", "It's up for grabs again.", I_USER_MINUS, NOTE))) }
-        else { rows.push(("take", act_row("Take over", "", I_USER_PLUS, INFO))); if !byagent { rows.push(("ask", act_row("Ask for it", "$owner decides.", I_ARROW_DOWN_UP, NOTE))) } }
-        if byagent { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, act_row(if still { "Let $agent carry on" } else { "Pause $agent for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
+        if t.s("ownership") == "up_for_grabs" { rows.push(("claim", do_row("Claim it", "", I_HAND, INFO))) }
+        else if mine(d, t) { rows.push(("release", do_row("Release it", "It's up for grabs again.", I_USER_MINUS, NOTE))) }
+        else { rows.push(("take", do_row("Take over", "", I_USER_PLUS, INFO))); if !byagent { rows.push(("ask", do_row("Ask for it", "$owner decides.", I_ARROW_DOWN_UP, NOTE))) } }
+        if byagent { let still: bool = iso(t.o("agent_paused_until")) > u.now; rows.push((if still { "resume" } else { "pause" }, do_row(if still { "Let $agent carry on" } else { "Pause $agent for 30 minutes" }, "", if still { I_PLAY } else { I_PAUSE }, FROST))) }
         else if !solved(t) { rows.push(("back", act_row("Hand it to $agent", "$agent tells the player it's picking this up.", I_BOT, FROST))) }
     }
     let n: u64 = rows.len()
