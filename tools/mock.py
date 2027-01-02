@@ -140,7 +140,7 @@ def spark():
     roll = lambda *x: b"".join(pb(i + 1, float(v)) for i, v in enumerate(x))
     plat = pb(1, pb(1, pb(1, int(3.7 * gb)) + pb(2, 4 * gb) + pb(4, 4 * gb))) + pb(3, 900000) + pb(4, roll(17.1, 18.9, 19.4) + pb(4, 20)) + pb(5, pb(1, roll(21, 310, 4, 17, 61))) + pb(8, pb(1, 412))
     system = pb(1, pb(1, 12) + pb(2, roll(.31, .3)) + pb(3, roll(.64, .6)) + pb(4, "Example CPU 7 5800")) + pb(2, pb(1, pb(1, int(15.2 * gb)) + pb(2, 16 * gb))) + pb(3, pb(1, "G1 Young Generation") + pb(2, pb(1, 210) + pb(2, 9.5) + pb(3, 3000))) \
-        + pb(5, pb(1, "amd64") + pb(2, "Windows 11") + pb(3, "10.0")) + pb(6, pb(1, "Example") + pb(2, "25.0.5") + pb(4, "-Xmx4096m -XX:+UseG1GC")) + pb(7, 960000)
+        + pb(4, pb(1, int(410 * gb)) + pb(2, 512 * gb)) + pb(5, pb(1, "amd64") + pb(2, "Windows 11") + pb(3, "10.0")) + pb(6, pb(1, "Example") + pb(2, "25.0.5") + pb(4, "-Xmx4096m -XX:+UseG1GC")) + pb(7, 960000)
     src = lambda i, n, v: pb(13, pb(1, i) + pb(2, pb(1, n) + pb(2, v)))
     meta = pb(1, pb(1, 1) + pb(2, "Quartzwing")) + pb(2, start) + pb(3, 4000) + pb(7, pb(1, 1) + pb(2, "Fabric") + pb(3, "0.20.1") + pb(4, "1.21.11")) + pb(8, plat) + pb(9, system) + pb(11, start + 90000) + pb(12, 1620) \
         + src("krypton", "Krypton", "0.2.8") + src("oneconfig", "OneConfig", "1.4.30") + src("org_example_library", "Library", "1.0")

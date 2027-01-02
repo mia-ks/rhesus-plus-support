@@ -148,7 +148,11 @@ priv fn do_http(h: Host, env: u64, l: Letter) needs { All, std.Unsafe } {
             let kind: str = if spark { j_str(env, j_get(env, c, c"getContentType", c"()Ljava/lang/String;", [0])) } else { "" }
             let raw: Vec<u8> = drink(env, answer_stream(env, c, status), 48_000_000)
             // A profile is megabytes of calls. Only what its page shows goes on from here.
-            body = if spark && !j_waits(env) { spark_digest(raw, kind) } else if status == 200 && parts[1].contains(YOUTUBE_ASK[7..]) { channel_digest(std.text.from_utf8_lossy(raw)) } else { std.text.from_utf8_lossy(raw) }
+            body = if spark && !j_waits(env) { spark_digest(raw, kind) }
+                else if status == 200 && parts[1].contains(YOUTUBE_ASK[7..]) { channel_digest(std.text.from_utf8_lossy(raw)) }
+                else if status == 200 && parts[1].contains(TIKTOK_ASK[7..]) { tiktok_digest(std.text.from_utf8_lossy(raw)) }
+                else if status == 200 && parts[1].contains(INSTAGRAM_ASK[7..]) { instagram_digest(std.text.from_utf8_lossy(raw)) }
+                else { std.text.from_utf8_lossy(raw) }
             bad = j_trouble(env)
             if !bad.is_empty() { status = 0 }
         } else { status = 0 }

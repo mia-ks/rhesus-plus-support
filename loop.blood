@@ -366,6 +366,14 @@ priv fn Shell.open(s: Shell, mut a: App) needs { All, std.Unsafe } {
     let server: str = j_str(env, j_get(env, s.h.me, c"getString", c"(I)Ljava/lang/String;", [ji(j_num(env, j_get(env, s.h.me, c"getResources", c"()Landroid/content/res/Resources;", [0]), c"getIdentifier",
         c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", [j_text(env, "server"), j_text(env, "string"), j_text(env, "dev.support.blood")]))]))
     a.open(server, stored(env, s.prefs, "settings"), if secret.is_empty() { "" } else { vault_open(env, secret) }, stored(env, s.prefs, "drafts"))
+    let intent: u64 = j_get(env, s.h.me, c"getIntent", c"()Landroid/content/Intent;", [0])
+    if intent != 0 {
+        let link: str = j_str(env, j_get(env, intent, c"getDataString", c"()Ljava/lang/String;", [0]))
+        if !link.is_empty() {
+            let _ = j_get(env, intent, c"setData", c"(Landroid/net/Uri;)Landroid/content/Intent;", [0])
+            a.open_deep(link)
+        }
+    }
     let v: u64 = j_of(env, c"android/net/http/HttpResponseCache", c"install", c"(Ljava/io/File;J)Landroid/net/http/HttpResponseCache;",
         [j_make(env, c"java/io/File", c"(Ljava/io/File;Ljava/lang/String;)V", [j_get(env, s.h.me, c"getCacheDir", c"()Ljava/io/File;", [0]), j_text(env, "pictures")]), 60_000_000])
     let _ = v

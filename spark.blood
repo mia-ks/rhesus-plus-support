@@ -245,7 +245,8 @@ fn gb(n: f64) -> str { let t: i64 = std.f64.round(n / 107374182.4).to_i64(); if 
 fn pc(x: f64) -> str { "${std.f64.round(x * 100.0).to_i64()} %" }
 fn ms(x: f64) -> str { if x >= 10.0 { "${std.f64.round(x).to_i64()} ms" } else { "${tenth(x)} ms" } }
 
-struct Report { facts: Vec<str>, notes: Vec<str> }
+struct Report { bars: Vec<str>, mspt: str, facts: Vec<str>, notes: Vec<str> }
+fn Report.bar(mut t: Report, k: str, v: str, p: f64, tone: u8) { t.bars.push(obj(["k", quote(k), "v", quote(v), "p", tenth(std.num.clamp(p, 0.0, 100.0)), "tone", "$tone"])) }
 fn Report.fact(mut t: Report, k: str, v: str) { if !v.trim().is_empty() { t.facts.push(k.clone()); t.facts.push(v.trim()) } }
 fn Report.note(mut t: Report, tone: u8, title: str, s: str) { t.notes.push(obj(["tone", "$tone", "t", quote(title), "s", quote(s)])) }
 
@@ -258,15 +259,24 @@ fn vitals(b: Vec<u8>, ps: Wire, ss: Wire, client: bool, mut t: Report) {
     t.fact("Processor", "${cpu.trim()}${if dig(b, ss, [1, 1]).f() > 0.0 { ", ${dig(b, ss, [1, 1]).f().to_i64()} threads" } else { "" }}")
     let (ram, all) = (dig(b, ss, [2, 1, 1]).f(), dig(b, ss, [2, 1, 2]).f())
     if all > 0.0 {
-        t.fact("Memory", "${gb(ram)} of ${gb(all)} used")
-        if ram / all >= 0.85 { t.note(if ram / all >= 0.93 { BAD } else { NOTE }, "The computer's memory is nearly full", "${gb(ram)} of ${gb(all)} are in use by everything together. That makes games stutter.") }
+        let rt: u8 = if ram / all >= 0.93 { BAD } else if ram / all >= 0.85 { NOTE } else { INFO }
+        t.bar("RAM", "${gb(ram)} / ${gb(all)}", ram / all * 100.0, rt)
+        if ram / all >= 0.85 { t.note(rt, "The computer's memory is nearly full", "${gb(ram)} of ${gb(all)} are in use by everything together. That makes games stutter.") }
     }
     let (heap, most) = (dig(b, ps, [1, 1, 1]).f(), dig(b, ps, [1, 1, 4]).f())
     if most > 0.0 {
-        t.fact("Given to the game", "${gb(most)}, ${gb(heap)} used")
+        let at_: u8 = if heap / most >= 0.88 { BAD } else if most < 2.0e9 || all > 0.0 && most > all * 0.62 { NOTE } else { INFO }
+        t.bar("Allocated RAM", "${gb(heap)} / ${gb(most)}", heap / most * 100.0, at_)
         if heap / most >= 0.88 { t.note(BAD, "The game is short of memory", "${gb(heap)} of the ${gb(most)} it may use were in use.") }
         else if most < 2.0e9 { t.note(NOTE, "The game gets little memory", "Only ${gb(most)}.") }
         if all > 0.0 && most > all * 0.62 { t.note(NOTE, "The game may take most of the computer's memory", "${gb(most)} of ${gb(all)}. Less leaves room for everything else.") }
+    }
+    let (disk, disk_all) = (dig(b, ss, [4, 1]).f(), dig(b, ss, [4, 2]).f())
+    if disk_all > 0.0 {
+        let free: f64 = std.num.max(0.0, disk_all - disk)
+        let dt: u8 = if disk / disk_all >= 0.97 || free < 2.0e9 { BAD } else if disk / disk_all >= 0.92 || free < 10.0e9 { NOTE } else { INFO }
+        t.bar("Disk", "${gb(disk)} / ${gb(disk_all)}", disk / disk_all * 100.0, dt)
+        if dt != INFO { t.note(dt, "The disk is nearly full", "Only ${gb(free)} free out of ${gb(disk_all)}. That can cause stutters.") }
     }
     let (own, sys) = (dig(b, ss, [1, 2, 1]).f(), dig(b, ss, [1, 3, 1]).f())
     if sys > 0.0 { t.fact("CPU use", "${pc(sys)}, ${pc(own)} by the game") }
@@ -279,7 +289,7 @@ fn vitals(b: Vec<u8>, ps: Wire, ss: Wire, client: bool, mut t: Report) {
         if tps < want * 0.92 { t.note(BAD, if client { "The game can't keep up" } else { "The server can't keep up" }, "${tenth(tps)} ticks a second instead of ${want.to_i64()}.") }
     }
     if worst > 0.0 {
-        t.fact("Time per tick", "${ms(mid)} usually, ${ms(worst)} at worst")
+        t.mspt = obj(["a", tenth(mid), "b", tenth(p95), "c", tenth(worst)])
         if p95 >= 50.0 { t.note(BAD, "Slow ticks", "One in twenty takes longer than ${ms(p95)}. A tick has 50 ms.") } else if worst >= 200.0 { t.note(NOTE, "Lag spikes", "The slowest tick of the last minute took ${ms(worst)}.") }
     }
     if dig(b, ps, [8, 1]).f() > 0.0 { t.fact("Entities", "${dig(b, ps, [8, 1]).f().to_i64()}") }
@@ -308,7 +318,7 @@ pub fn spark_digest(b: Vec<u8>, ctype: str) -> str {
     let health: bool = ctype.contains("health")
     let (pf, ps, ss) = if health { (dig(b, meta, [2]), dig(b, meta, [3]), dig(b, meta, [4])) } else { (dig(b, meta, [7]), dig(b, meta, [8]), dig(b, meta, [9])) }
     let client: bool = dig(b, pf, [1]).v == 1
-    let t: Report = Report { facts: [], notes: [] }
+    let t: Report = Report { bars: [], mspt: "", facts: [], notes: [] }
     let from: f64 = if health { dig(b, meta, [5]).f() } else { dig(b, meta, [2]).f() }
     let to: f64 = if health { from } else { dig(b, meta, [11]).f() }
     if !health && to > from && to - from < 30000.0 { t.note(NOTE, "A short recording", "Only ${((to - from) / 1000.0).to_i64()} seconds. That says little about lag that comes and goes.") }
@@ -380,10 +390,13 @@ pub fn spark_digest(b: Vec<u8>, ctype: str) -> str {
     let notes: str = "["
     for i in 0..t.notes.len() { if i > 0 { notes.push(",") }; notes.push(t.notes[i]) }
     notes.push("]")
+    let bars: str = "["
+    for i in 0..t.bars.len() { if i > 0 { bars.push(",") }; bars.push(t.bars[i]) }
+    bars.push("]")
     obj([
         "kind", quote(if health { "health" } else { "profile" }), "by", quote(word(b, dig(b, meta, [1, 2]))), "at", tenth(from / 1000.0), "secs", tenth(std.num.max(0.0, to - from) / 1000.0),
         "comment", quote(if health { "" } else { word(b, dig(b, meta, [6])) }), "minecraft", quote(word(b, dig(b, pf, [4]))), "loader", quote("${word(b, dig(b, pf, [2]))} ${word(b, dig(b, pf, [3]))}"), "client", if client { "true" } else { "false" },
-        "facts", quotes(t.facts), "notes", notes, "main", if main.is_empty() { "null" } else { main }, "threads", busy.top(12, 2.0, std.num.max(to - from, 1.0)), "windows", win, "mods", list, "names", names_, "vm", quote(own_options(word(b, dig(b, ss, [6, 4])), false)),
+        "bars", bars, "mspt", if t.mspt.is_empty() { "null" } else { t.mspt }, "facts", quotes(t.facts), "notes", notes, "main", if main.is_empty() { "null" } else { main }, "threads", busy.top(12, 2.0, std.num.max(to - from, 1.0)), "windows", win, "mods", list, "names", names_, "vm", quote(own_options(word(b, dig(b, ss, [6, 4])), false)),
     ])
 }
 

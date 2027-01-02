@@ -5,9 +5,16 @@ namespace support
 fn percent(p: f64) -> str { if p >= 9.95 { "${std.f64.round(p).to_i64()} %" } else { "${tenth(p)} %" } }
 fn mod_name(v: J, id: str) -> str { for i in 0..v.l("names").len() { let n: view J = v.sub("names"); if n.keys[i] == id { return n.kids[i].text.clone() } }; id.clone() }
 
+fn ms_num(x: f64) -> str { if x >= 10.0 { "${std.f64.round(x).to_i64()}" } else { tenth(x) } }
+
 /// The profile in a few lines, to paste somewhere.
 fn spark_words(v: J, url: str) -> str {
     let out: str = "$url\nMinecraft ${v.s("minecraft")}, ${v.s("loader")}"
+    for b in v.l("bars") { out.push("\n${b.s("k")}: ${b.s("v")} (${percent(b.f("p"))})") }
+    if v.has("mspt") {
+        let (a, b, c) = (v.f("mspt.a"), v.f("mspt.b"), v.f("mspt.c"))
+        out.push(if b > 0.0 { "\nMSPT: ${ms_num(a)} / ${ms_num(b)} / ${ms_num(c)} ms" } else { "\nMSPT: ${ms_num(a)} / ${ms_num(c)} ms" })
+    }
     let f: view Vec<J> = v.l("facts")
     for i in 0..f.len() / 2 { out.push("\n${f[i * 2].text}: ${f[i * 2 + 1].text}") }
     if !v.s("vm").is_empty() { out.push("\nCustom Java options: ${v.s("vm")}") }
@@ -119,6 +126,84 @@ priv fn Ui.calls(mut u: Ui, v: J, x: J, deep: u64) needs { Canvas } {
     if open { for k in kids { u.calls(v, k, deep + 1) } }
 }
 
+/// RAM, allocated RAM, disk (as Material You segmented bars) and MSPT (`a / b / c`) in a connected stack.
+priv fn Ui.vitals_stack(mut u: Ui, v: J) needs { Canvas } {
+    let l: Look = u.look
+    let bars: view Vec<J> = v.l("bars")
+    let has_mspt: bool = v.has("mspt")
+    let total: u64 = bars.len() + (if has_mspt { 1 } else { 0 })
+    if total == 0 { return }
+    u.gap(8.0)
+    let full: f32 = u.wide - 32.0
+    for i in 0..bars.len() {
+        let b: view J = bars[i]
+        let tone: u8 = b.n("tone").to_u8()
+        let p: f64 = std.num.clamp(b.f("p"), 0.0, 100.0)
+        let h: f32 = 44.0 + 18.0 * l.font
+        let y: f32 = u.y
+        u.y += h + (if i + 1 == total { 0.0 } else { 2.5 })
+        if !u.sees(y, h) { continue }
+        let bg: u32 = match tone { BAD => mix(l.card, l.bad, 0.55), NOTE => mix(l.card, l.note, 0.45), _ => l.card }
+        u.card(u.x, y, u.wide, h, i, total, bg)
+        let cy: f32 = y + 14.0 + 9.0 * l.font
+        let pct: str = "${std.f64.round(p).to_i64()}%"
+        let pw: f32 = u.width(pct, 12.5, BOLD)
+        let fill: u32 = match tone { BAD => l.on_bad, NOTE => l.on_note, _ => l.main }
+        let track: u32 = match tone { BAD => faint(l.on_bad, 0.22), NOTE => faint(l.on_note, 0.22), _ => faint(l.line, 0.75) }
+        u.mid(pct, u.x + u.wide - 16.0, cy, 12.5, BOLD, RIGHT, if tone == INFO { l.dim } else { fill })
+        let val: str = b.o("v")
+        let vw: f32 = u.width(val, 13.0, SEMI)
+        u.mid(val, u.x + u.wide - 24.0 - pw, cy, 13.0, SEMI, RIGHT, l.ink)
+        let _ = u.line(b.o("k"), u.x + 16.0, cy, u.wide - 48.0 - pw - vw, 13.5, SEMI, l.ink)
+        let by: f32 = y + h - 22.0
+        let a: f32 = std.num.clamp(full * (p / 100.0).to_f32(), 6.0, full)
+        if a >= full - 5.0 { Canvas.rect(u.x + 16.0, by, full, 10.0, 5.0, fill) }
+        else {
+            Canvas.corners(u.x + 16.0, by, a - 1.5, 10.0, 5.0, 2.0, 2.0, 5.0, fill)
+            Canvas.corners(u.x + 17.5 + a, by, full - a - 1.5, 10.0, 2.0, 5.0, 5.0, 2.0, track)
+        }
+    }
+    if has_mspt {
+        let i: u64 = bars.len()
+        let h: f32 = 46.0 + 22.0 * l.font
+        let y: f32 = u.y
+        u.y += h
+        if !u.sees(y, h) { return }
+        u.card(u.x, y, u.wide, h, i, total, l.card)
+        let (a, b, c) = (v.f("mspt.a"), v.f("mspt.b"), v.f("mspt.c"))
+        let sub: str = if b > 0.0 { "med / p95 / max" } else { "med / max" }
+        let lw: f32 = std.num.max(u.width("MSPT", 14.0, SEMI), u.width(sub, 11.5, REG))
+        u.mid("MSPT", u.x + 16.0, y + h / 2.0 - 9.0 * l.font, 14.0, SEMI, LEFT, l.ink)
+        u.mid(sub, u.x + 16.0, y + h / 2.0 + 10.0 * l.font, 11.5, REG, LEFT, l.dim)
+        let vals: Vec<f64> = if b > 0.0 { [a, b, c] } else { [a, c] }
+        let words: Vec<str> = []
+        for x in vals { words.push(ms_num(x)) }
+        let sz: f32 = 30.0
+        let sep: str = " / "
+        let sw: f32 = u.width(sep, sz * 0.85, MED)
+        let need: f32 = sw * (words.len() - 1).to_f32()
+        for w in words { need += u.width(w, sz, BOLD) }
+        let room: f32 = std.num.max(80.0, u.wide - 44.0 - lw)
+        if need > room {
+            sz = std.num.max(16.0, sz * (room / need))
+            sw = u.width(sep, sz * 0.85, MED)
+            need = sw * (words.len() - 1).to_f32()
+            for w in words { need += u.width(w, sz, BOLD) }
+        }
+        let at: f32 = u.x + u.wide - 16.0 - need
+        let cy: f32 = y + h / 2.0
+        for j in 0..vals.len() {
+            if j > 0 {
+                u.mid(sep, at, cy, sz * 0.85, MED, LEFT, faint(l.dim, 0.5))
+                at += sw
+            }
+            let col: u32 = if vals[j] >= 50.0 { l.on_bad } else if vals[j] >= 35.0 { l.on_note } else { l.on_good }
+            u.mid(words[j], at, cy, sz, BOLD, LEFT, col)
+            at += u.width(words[j], sz, BOLD)
+        }
+    }
+}
+
 pub fn page_spark(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     let l: Look = u.look
     let path: str = "$SPARK_RAW${p.id}"
@@ -149,7 +234,8 @@ pub fn page_spark(mut u: Ui, d: Data, p: Page) needs { Canvas } {
     }
     let notes: view Vec<J> = v.l("notes")
     for i in 0..notes.len() { let t: u8 = if notes[i].n("tone") == BAD.to_i64() { BAD } else { NOTE }; let _ = u.banner(key_n("sp.n", i + 1), notes[i].o("t"), notes[i].o("s"), if t == BAD { I_CIRCLE_ALERT } else { I_INFO }, t, "", false); u.gap(6.0) }
-    if notes.is_empty() { let _ = u.banner(key("sp.fine"), "", "Memory, processor and ticks look fine.", I_CIRCLE_CHECK, GOOD, "", false) }
+    if notes.is_empty() { let _ = u.banner(key("sp.fine"), "", "Memory, disk, processor and ticks look fine.", I_CIRCLE_CHECK, GOOD, "", false) }
+    u.vitals_stack(v)
 
     if v.has("main") {
         u.title(v.o("main.name"))

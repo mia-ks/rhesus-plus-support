@@ -1,7 +1,7 @@
-/// Cards for links in a conversation that lead to a Discord server, a YouTube channel or video, a project on
-/// Modrinth, or an issue, a pull request or a repository on GitHub: what it's called, and how many people it
-/// has or how it stands. The sites are asked themselves, without the session, and only for links that are on
-/// the screen.
+/// Cards for links in a conversation that lead to a Discord server, a YouTube channel or video, a Twitch,
+/// TikTok or Instagram channel, a project on Modrinth, an issue, pull request or repository on GitHub, or
+/// a Minecraft server address: what it's called, and how many people it has or how it stands. The sites are
+/// asked themselves, without the session, and only for links that are on the screen.
 namespace support
 
 pub const TO_DISCORD: u8 = 0
@@ -10,6 +10,10 @@ pub const TO_MODRINTH: u8 = 2
 pub const TO_VIDEO: u8 = 3
 pub const TO_ISSUE: u8 = 4
 pub const TO_REPO: u8 = 5
+pub const TO_TWITCH: u8 = 6
+pub const TO_TIKTOK: u8 = 7
+pub const TO_INSTAGRAM: u8 = 8
+pub const TO_SERVER: u8 = 9
 
 /// More than this in one message stay links.
 priv const CARDS_MOST: u64 = 3
@@ -21,6 +25,17 @@ priv const DISCORD_LINKS: [str; 4] = ["discord.gg/invite/", "discord.gg/", "disc
 priv const YOUTUBE_LINKS: [str; 4] = ["youtube.com/@", "youtube.com/channel/", "youtube.com/user/", "youtube.com/c/"]
 priv const MODRINTH_LINKS: [str; 7] = ["modrinth.com/mod/", "modrinth.com/modpack/", "modrinth.com/resourcepack/", "modrinth.com/shader/", "modrinth.com/plugin/", "modrinth.com/datapack/", "modrinth.com/project/"]
 pub const YOUTUBE_ASK: str = "https://m.youtube.com/"
+pub const TIKTOK_ASK: str = "https://www.tiktok.com/@"
+pub const INSTAGRAM_ASK: str = "https://www.instagram.com/"
+pub const MCSRV_ASK: str = "https://api.mcsrvstat.us/3/"
+
+/// Extra headers for external lookups that need a specific User-Agent; never sends the session.
+pub fn outside_heads(path: str) -> Vec<str> {
+    if path.starts_with(INSTAGRAM_ASK) { return ["User-Agent", "facebookexternalhit/1.1"] }
+    if path.starts_with(TIKTOK_ASK) { return ["User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"] }
+    if path.starts_with(MCSRV_ASK) { return ["User-Agent", "rhesus-plus-support"] }
+    []
+}
 
 priv fn plain_letter(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 }
 priv fn says_at(s: str, i: u64, want: str) -> bool {
@@ -82,6 +97,107 @@ priv fn github_at(s: str, i: u64) -> Option<Tie> {
     .None
 }
 
+/// A Twitch channel profile (`twitch.tv/<user>`), not clips, videos or site pages.
+priv fn twitch_at(s: str, i: u64) -> Option<Tie> {
+    if !says_at(s, i, "twitch.tv/") { return .None }
+    let from: u64 = i + "twitch.tv/".len()
+    let u: str = name_from(s, from, "_")
+    if u.len() < 2 || u.len() > 25 { return .None }
+    let end: u64 = from + u.len()
+    if end < s.len() && s.byte(end) == 47 {
+        let rest: str = name_from(s, end + 1, "-_")
+        if !rest.is_empty() && !ascii_same(rest, "about") && !ascii_same(rest, "home") { return .None }
+    }
+    for w in ["directory", "videos", "downloads", "jobs", "p", "settings", "subscriptions", "inventory", "drops", "wallet", "search", "turbo", "prime", "moderator", "popout", "embed", "u", "team", "store", "login", "signup", "friends", "messages", "activity", "broadcast", "dashboard", "clip", "clips"] { if ascii_same(u, w) { return .None } }
+    .Some(Tie { kind: TO_TWITCH, ask: "https://api.ivr.fi/v2/twitch/user?login=${u.lower()}", open: "https://www.twitch.tv/$u", short: u.clone() })
+}
+/// A TikTok creator profile (`tiktok.com/@<user>`), not a video link.
+priv fn tiktok_at(s: str, i: u64) -> Option<Tie> {
+    if !says_at(s, i, "tiktok.com/@") { return .None }
+    let from: u64 = i + "tiktok.com/@".len()
+    let u: str = name_from(s, from, "_.")
+    if u.is_empty() || u.len() > 32 { return .None }
+    let end: u64 = from + u.len()
+    if end < s.len() && s.byte(end) == 47 && !name_from(s, end + 1, "-_").is_empty() { return .None }
+    .Some(Tie { kind: TO_TIKTOK, ask: "$TIKTOK_ASK$u", open: "https://www.tiktok.com/@$u", short: "@$u" })
+}
+/// An Instagram profile (`instagram.com/<user>`), not posts, reels or stories.
+priv fn instagram_at(s: str, i: u64) -> Option<Tie> {
+    if !says_at(s, i, "instagram.com/") { return .None }
+    let from: u64 = i + "instagram.com/".len()
+    let u: str = name_from(s, from, "_.")
+    if u.is_empty() || u.len() > 30 { return .None }
+    let end: u64 = from + u.len()
+    if end < s.len() && s.byte(end) == 47 && !name_from(s, end + 1, "-_").is_empty() { return .None }
+    for w in ["p", "reel", "reels", "stories", "explore", "accounts", "direct", "tv", "about", "legal", "developer", "api", "graphql", "static", "challenge", "session", "oauth", "lite", "web"] { if ascii_same(u, w) { return .None } }
+    .Some(Tie { kind: TO_INSTAGRAM, ask: "$INSTAGRAM_ASK$u/", open: "https://www.instagram.com/$u/", short: "@$u" })
+}
+
+priv const MC_PREFIXES: [str; 12] = ["mc.", "play.", "server.", "hub.", "smp.", "pvp.", "eu.", "us.", "na.", "lobby.", "join.", "go."]
+priv const MC_HOSTS: [str; 15] = [".aternos.me", ".minehut.gg", ".falixsrv.me", ".apexmc.co", ".shockbyte.com", ".exaroton.me", ".mcpro.io", ".mc.gg", ".mcserver.us", ".ploudos.me", ".feather.gg", ".e4mc.link", ".playit.gg", ".minehut.com", ".aternos.org"]
+priv const MC_KNOWN: [str; 26] = ["hypixel.net", "2b2t.org", "wynncraft.com", "hoplite.gg", "minemen.club", "lunar.gg", "mcci.gg", "mccisland.net", "pvplegacy.net", "donutsmp.net", "mineplex.com", "cubecraft.net", "hivebedrock.network", "bedwarspractice.club", "blocksmc.com", "pika-network.net", "jartexnetwork.com", "complex-gaming.com", "invadedlands.net", "manacube.com", "purpleprison.net", "akumamc.net", "opblocks.com", "gommehd.net", "cytooxien.de", "universocraft.com"]
+priv const MC_TLDS: [str; 22] = ["com", "net", "org", "gg", "me", "io", "co", "xyz", "fun", "club", "us", "eu", "de", "uk", "fr", "nl", "ru", "pl", "cc", "pro", "network", "mc"]
+
+priv fn is_public_ipv4(host: str) -> bool {
+    let p: Vec<str> = host.split(".")
+    if p.len() != 4 { return false }
+    let o: Vec<i64> = []
+    for part in p {
+        if part.is_empty() || part.len() > 3 { return false }
+        for k in 0..part.len() { let c: u8 = part.byte(k); if c < 48 || c > 57 { return false } }
+        let n: i64 = number(part).to_i64()
+        if n < 0 || n > 255 { return false }
+        o.push(n)
+    }
+    // Skip loopback, private LAN ranges, and 0.x / 1.x (which overlap version numbers like 1.21.4.0).
+    if o[0] == 0 || o[0] == 1 || o[0] == 10 || o[0] == 127 { return false }
+    if o[0] == 192 && o[1] == 168 || o[0] == 169 && o[1] == 254 || o[0] == 172 && o[1] >= 16 && o[1] <= 31 { return false }
+    true
+}
+
+/// A bare Minecraft server address (`mc.hypixel.net`, `myserver.aternos.me`, `198.51.100.42:25565`).
+/// Never matches URLs with `://` or `/path`, emails, or filenames.
+priv fn server_at(s: str, i: u64) -> Option<(Tie, u64)> {
+    if i > 0 {
+        let prev: u8 = s.byte(i - 1)
+        if plain_letter(prev) || prev == 45 || prev == 46 || prev == 47 || prev == 58 || prev == 64 || prev == 95 || prev >= 128 { return .None }
+    }
+    let e: u64 = i
+    while e < s.len() && (plain_letter(s.byte(e)) || s.byte(e) == 45 || s.byte(e) == 46 || s.byte(e) == 58) { e += 1 }
+    while e > i && (s.byte(e - 1) == 46 || s.byte(e - 1) == 58) { e -= 1 }
+    if e <= i || e - i < 4 || e - i > 64 { return .None }
+    if e < s.len() && (s.byte(e) == 47 || s.byte(e) == 64 || s.byte(e) == 95 || s.byte(e) >= 128) { return .None }
+    let raw: str = s[i..e].clone()
+    let low_: str = raw.lower()
+    let host: str = low_.clone()
+    let has_port: bool = false
+    let ci: u64 = low_.find(":") ?? low_.len()
+    if ci < low_.len() {
+        let port_s: str = low_[ci + 1..].clone()
+        if port_s.is_empty() || port_s.len() > 5 { return .None }
+        for k in 0..port_s.len() { let c: u8 = port_s.byte(k); if c < 48 || c > 57 { return .None } }
+        let pn: i64 = number(port_s).to_i64()
+        if pn < 1 || pn > 65535 { return .None }
+        host = low_[..ci].clone()
+        has_port = true
+    }
+    if host.is_empty() || !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("..") { return .None }
+    let ok: bool = is_public_ipv4(host)
+    if !ok {
+        let parts: Vec<str> = host.split(".")
+        let tld: str = parts[parts.len() - 1].clone()
+        let good_tld: bool = false
+        for t in MC_TLDS { if tld == t { good_tld = true; break } }
+        if !good_tld { return .None }
+        for p in MC_KNOWN { if host == p || host.ends_with(".$p") { ok = true; break } }
+        if !ok { for h in MC_HOSTS { if host.ends_with(h) && host.len() > h.len() { ok = true; break } } }
+        if !ok && parts.len() >= 3 { for p in MC_PREFIXES { if host.starts_with(p) { ok = true; break } } }
+        if !ok && has_port && parts.len() >= 2 && host != "localhost" { ok = true }
+    }
+    if !ok { return .None }
+    .Some((Tie { kind: TO_SERVER, ask: "$MCSRV_ASK$low_", open: "https://namemc.com/server/$low_", short: raw }, e))
+}
+
 priv fn tie_at(s: str, i: u64) -> Option<Tie> {
     for w in DISCORD_LINKS { if says_at(s, i, w) {
         let n: str = name_from(s, i + w.len(), "-")
@@ -95,6 +211,9 @@ priv fn tie_at(s: str, i: u64) -> Option<Tie> {
     } }
     if github_at(s, i) is .Some(t) { return .Some(move t) }
     if video_at(s, i) is .Some(t) { return .Some(move t) }
+    if twitch_at(s, i) is .Some(t) { return .Some(move t) }
+    if tiktok_at(s, i) is .Some(t) { return .Some(move t) }
+    if instagram_at(s, i) is .Some(t) { return .Some(move t) }
     for w in YOUTUBE_LINKS { if says_at(s, i, w) {
         let n: str = name_from(s, i + w.len(), "-_.")
         if n.is_empty() { return .None }
@@ -104,18 +223,30 @@ priv fn tie_at(s: str, i: u64) -> Option<Tie> {
     .None
 }
 
-/// The links in a text that get a card, each once, with or without `https://`.
+/// The links and Minecraft server addresses in a text that get a card, each once, with or without `https://`.
 pub fn ties_of(s: str) -> Vec<Tie> {
     let out: Vec<Tie> = []
-    if !s.contains("/") { return out }
+    if !s.contains(".") && !s.contains("/") { return out }
+    let has_slash: bool = s.contains("/")
     let i: u64 = 0
     while i < s.len() && out.len() < CARDS_MOST {
         let c: u8 = low(s.byte(i))
-        if (c == 100 || c == 103 || c == 109 || c == 121) && site_at(s, i) {
+        let added: bool = false
+        if has_slash && (c == 100 || c == 103 || c == 105 || c == 109 || c == 116 || c == 121) && site_at(s, i) {
             if tie_at(s, i) is .Some(t) {
                 let had: bool = false
                 for o in out { if o.ask == t.ask { had = true } }
                 if !had { out.push(move t) }
+                added = true
+            }
+        }
+        if !added && plain_letter(c) {
+            if server_at(s, i) is .Some((t, end)) {
+                let had: bool = false
+                for o in out { if o.ask == t.ask { had = true } }
+                if !had { out.push(move t) }
+                i = end
+                continue
             }
         }
         i += 1
@@ -148,7 +279,38 @@ pub fn channel_digest(page: str) -> str {
     }
     o.write()
 }
-priv fn unhtml(s: str) -> str { s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+priv fn unhtml(s: str) -> str { s.replace("&quot;", "\"").replace("&#39;", "'").replace("&#064;", "@").replace("&#x2022;", "•").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
+
+/// What a TikTok profile page says: display name, follower count, and avatar. Runs on the worker.
+pub fn tiktok_digest(page: str) -> str {
+    let o: J = json_obj()
+    if past(page, "\"nickname\":\"") is .Some(rest) { o.set("name", json_say(upto(rest, "\""))) }
+    if past(page, "\"avatarMedium\":\"") is .Some(rest) { o.set("picture", json_say(upto(rest, "\"").replace("\\u002F", "/").replace("\\/", "/"))) }
+    if past(page, "\"followerCount\":") is .Some(rest) {
+        let e: u64 = 0
+        while e < rest.len() && rest.byte(e) >= 48 && rest.byte(e) <= 57 { e += 1 }
+        if e > 0 { o.set("followers", json_num(number(rest[..e].clone()).to_i64())) }
+    }
+    o.write()
+}
+
+/// What an Instagram profile's OpenGraph tags say: name, follower count, and avatar. Runs on the worker.
+pub fn instagram_digest(page: str) -> str {
+    let o: J = json_obj()
+    let title: str = unhtml(upto(past(page, "property=\"og:title\" content=\"") ?? "", "\""))
+    if !title.is_empty() {
+        let name: str = upto(upto(title, " ("), " •").trim()
+        if !name.is_empty() && name != "Instagram" { o.set("name", json_say(name)) }
+    }
+    let pic: str = unhtml(upto(past(page, "property=\"og:image\" content=\"") ?? "", "\""))
+    if pic.starts_with("https://") { o.set("picture", json_say(pic)) }
+    let desc: str = unhtml(upto(past(page, "property=\"og:description\" content=\"") ?? "", "\""))
+    if desc.contains(" Follower") {
+        let n: str = upto(desc, " Follower").trim()
+        if !n.is_empty() && n.len() < 20 { o.set("followers", json_say("$n followers")) }
+    }
+    o.write()
+}
 
 /// An issue the backend knows, from whatever is loaded: no need to ask GitHub, and it works for private ones.
 fn issue_known(d: Data, t: Tie) -> view J {
@@ -183,9 +345,9 @@ pub fn tie_words(d: Data, t: Tie) -> (str, str, str) {
     let waits: bool = true
     if d.find(t.ask) is .Some(i) { status = d.docs[i].status; waits = d.docs[i].at == 0.0 && d.docs[i].tries == 0 }
     if waits { return (t.short.clone(), "Loading", "") }
-    let site: str = match t.kind { TO_DISCORD => "Discord server", TO_YOUTUBE => "YouTube channel", TO_VIDEO => "YouTube video", TO_ISSUE => "GitHub issue", TO_REPO => "GitHub repository", _ => "Modrinth project" }
+    let site: str = match t.kind { TO_DISCORD => "Discord server", TO_YOUTUBE => "YouTube channel", TO_VIDEO => "YouTube video", TO_ISSUE => "GitHub issue", TO_REPO => "GitHub repository", TO_TWITCH => "Twitch channel", TO_TIKTOK => "TikTok", TO_INSTAGRAM => "Instagram", TO_SERVER => "Minecraft server", _ => "Modrinth project" }
     if status == 400 && t.kind == TO_VIDEO { status = 404 }
-    if status == 404 { return (t.short.clone(), match t.kind { TO_DISCORD => "This invite has expired or is wrong", TO_YOUTUBE => "No such YouTube channel", TO_VIDEO => "This video is private or gone", TO_ISSUE | TO_REPO => "Private or gone on GitHub", _ => "Not on Modrinth" }, "") }
+    if status == 404 { return (t.short.clone(), match t.kind { TO_DISCORD => "This invite has expired or is wrong", TO_YOUTUBE => "No such YouTube channel", TO_VIDEO => "This video is private or gone", TO_ISSUE | TO_REPO => "Private or gone on GitHub", TO_TWITCH => "No such Twitch channel", TO_TIKTOK => "No such TikTok account", TO_INSTAGRAM => "No such Instagram account", TO_SERVER => "Offline", _ => "Not on Modrinth" }, "") }
     match t.kind {
         TO_DISCORD => {
             if !v.has("guild.name") { return (t.short.clone(), site, "") }
@@ -204,6 +366,28 @@ pub fn tie_words(d: Data, t: Tie) -> (str, str, str) {
             let n: i64 = v.n("stargazers_count")
             (v.o("name"), "${v.s("owner.login")} · ${brief(n)} ${if n == 1 { "star" } else { "stars" }}", v.o("owner.avatar_url"))
         },
+        TO_TWITCH => {
+            let list: view Vec<J> = v.items()
+            if list.is_empty() { return (t.short.clone(), "No such Twitch channel", "") }
+            let u: view J = list[0]
+            let name: str = if u.s("displayName").is_empty() { t.short.clone() } else { u.o("displayName") }
+            let sub: str = if u.has("followers") { let n: i64 = u.n("followers"); "${brief(n)} ${if n == 1 { "follower" } else { "followers" }}" } else { site }
+            if u.has("stream.viewersCount") { sub = "Live · ${brief(u.n("stream.viewersCount"))} watching · $sub" }
+            (name, sub, u.o("logo"))
+        },
+        TO_TIKTOK => {
+            if v.s("name").is_empty() { return (t.short.clone(), site, "") }
+            let sub: str = if v.has("followers") { let n: i64 = v.n("followers"); "${brief(n)} ${if n == 1 { "follower" } else { "followers" }}" } else { site }
+            (v.o("name"), sub, v.o("picture"))
+        },
+        TO_INSTAGRAM => if v.s("name").is_empty() { (t.short.clone(), site, "") } else { (v.o("name"), if v.s("followers").is_empty() { site } else { v.o("followers") }, v.o("picture")) },
+        TO_SERVER => {
+            if !v.b("online") { return (t.short.clone(), "Offline", "") }
+            let on: i64 = v.n("players.online")
+            let max_: i64 = v.n("players.max")
+            let sub: str = if max_ > 0 { "${brief(on)} / ${brief(max_)} online" } else { "${brief(on)} online" }
+            (t.short.clone(), sub, "https://api.mcsrvstat.us/icon/${t.short.lower()}")
+        },
         _ => {
             if v.s("title").is_empty() { return (t.short.clone(), site, "") }
             let n: i64 = v.n("downloads")
@@ -220,7 +404,7 @@ pub fn Ui.link_card(mut u: Ui, d: Data, t: Tie, ours: bool, shift: f32) needs { 
     let w: f32 = std.num.min(u.wide - shift, 300.0)
     let h: f32 = 58.0
     u.y += h + 9.0
-    if u.sees(y - 900.0, 2100.0) && (t.kind != TO_ISSUE || issue_known(d, t).s("title").is_empty()) { u.need(t.ask, 1800.0) }
+    if u.sees(y - 900.0, 2100.0) && (t.kind != TO_ISSUE || issue_known(d, t).s("title").is_empty()) { u.need(t.ask, if t.kind == TO_SERVER { 300.0 } else { 1800.0 }) }
     if !u.sees(y, h) { return }
     let (name, sub, face) = tie_words(d, t)
     let x: f32 = if ours { u.x + u.wide - w } else { u.x + shift }
@@ -230,9 +414,9 @@ pub fn Ui.link_card(mut u: Ui, d: Data, t: Tie, ours: bool, shift: f32) needs { 
     let g: f32 = u.glow(me)
     if g > 0.01 { Canvas.rect(x, y, w, h, 18.0, faint(l.ink, 0.08 * g)) }
     let pic: u64 = if face.starts_with("https://") { let (p, _, _, _) = u.photo(d, face); p } else { 0 }
-    if pic != 0 { Canvas.image(pic, x + 12.0, y + h / 2.0 - 18.0, 36.0, 36.0, if t.kind == TO_MODRINTH || t.kind == TO_REPO { 10.0 } else { 18.0 }) }
+    if pic != 0 { Canvas.image(pic, x + 12.0, y + h / 2.0 - 18.0, 36.0, 36.0, if t.kind == TO_MODRINTH || t.kind == TO_REPO || t.kind == TO_SERVER { 10.0 } else { 18.0 }) }
     else if t.kind == TO_ISSUE { let (_, tone, sign) = issue_stands(d, t); u.disc(sign, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(tone), l.fore(tone)) }
-    else { u.disc(match t.kind { TO_DISCORD => I_DISCORD, TO_YOUTUBE => I_PLAY, _ => I_PACKAGE }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(INFO), l.fore(INFO)) }
+    else { u.disc(match t.kind { TO_DISCORD => I_DISCORD, TO_YOUTUBE | TO_TWITCH => I_PLAY, TO_TIKTOK | TO_INSTAGRAM => I_AT_SIGN, TO_SERVER => I_GAMEPAD_2, _ => I_PACKAGE }, x + 30.0, y + h / 2.0, 18.0, 18.0, l.back(INFO), l.fore(INFO)) }
     let _ = u.line(name, x + 58.0, y + 20.0, w - 98.0, 14.0, SEMI, l.ink)
     let _ = u.line(sub, x + 58.0, y + 39.0, w - 98.0, 12.0, REG, l.dim)
     Canvas.icon(I_EXTERNAL_LINK, x + w - 32.0, y + h / 2.0 - 9.0, 18.0, l.dim)
@@ -308,4 +492,23 @@ test "a channel's page" {
     assert v.s("name") == "Tom & Co" && v.s("subscribers") == "7.37K subscribers" && v.s("picture") == "https://yt3.googleusercontent.com/x=s176-c"
     let none: J = parsed(channel_digest("<html>Before you continue"))
     assert none.s("name").is_empty() && none.s("subscribers").is_empty()
+}
+
+test "social channels and minecraft servers" {
+    let t: Vec<Tie> = ties_of("https://twitch.tv/KaiCenat https://www.tiktok.com/@khaby.lame https://instagram.com/minecraft/")
+    assert t.len() == 3
+    assert t[0].kind == TO_TWITCH && t[0].ask == "https://api.ivr.fi/v2/twitch/user?login=kaicenat"
+    assert t[1].kind == TO_TIKTOK && t[1].ask == "https://www.tiktok.com/@khaby.lame" && t[1].short == "@khaby.lame"
+    assert t[2].kind == TO_INSTAGRAM && t[2].ask == "https://www.instagram.com/minecraft/" && t[2].short == "@minecraft"
+    for s in ["https://twitch.tv/directory", "https://twitch.tv/kaicenat/clip/abc", "https://tiktok.com/@a/video/123", "https://instagram.com/p/abc", "https://instagram.com/reel/abc"] { assert ties_of(s).is_empty() }
+    let sv: Vec<Tie> = ties_of("join mc.hypixel.net or mybox.aternos.me or 198.51.100.42:25565")
+    assert sv.len() == 3
+    assert sv[0].kind == TO_SERVER && sv[0].ask == "https://api.mcsrvstat.us/3/mc.hypixel.net" && sv[0].open == "https://namemc.com/server/mc.hypixel.net"
+    assert sv[1].kind == TO_SERVER && sv[1].ask == "https://api.mcsrvstat.us/3/mybox.aternos.me"
+    assert sv[2].kind == TO_SERVER && sv[2].ask == "https://api.mcsrvstat.us/3/198.51.100.42:25565"
+    for s in ["1.21.4", "1.21.4.0", "127.0.0.1:25565", "192.168.1.5:25565", "latest.log", "fabric.mod.json", "https://play.google.com/store", "me@mc.hypixel.net"] { assert ties_of(s).is_empty() }
+    let tt: J = parsed(tiktok_digest("{\"nickname\":\"Khabane lame\",\"avatarMedium\":\"https:\\u002F\\u002Fcdn.example\\u002Fa.jpg\",\"followerCount\":162800000}"))
+    assert tt.s("name") == "Khabane lame" && tt.n("followers") == 162800000 && tt.s("picture") == "https://cdn.example/a.jpg"
+    let ig: J = parsed(instagram_digest("<meta property=\"og:title\" content=\"Minecraft (&#064;minecraft) &#x2022; Instagram photos and videos\"><meta property=\"og:image\" content=\"https://cdn.example/p.jpg?a=1&amp;b=2\"><meta property=\"og:description\" content=\"15M Followers, 13 Following, 1,586 Posts\">"))
+    assert ig.s("name") == "Minecraft" && ig.s("followers") == "15M followers" && ig.s("picture") == "https://cdn.example/p.jpg?a=1&b=2"
 }

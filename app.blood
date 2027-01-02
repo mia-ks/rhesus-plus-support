@@ -180,7 +180,7 @@ fn App.fetch(mut a: App, i: u64) {
     }
     let url: str = if path.starts_with("http") { a.at(path) } else { "${a.server}${full(path)}" }
     // The session is only for the backend.
-    let h: Vec<str> = if path.starts_with("http") { [] } else { a.heads(false) }
+    let h: Vec<str> = if path.starts_with("http") { outside_heads(path) } else { a.heads(false) }
     let asked: bool = is_asked(path)
     let id: u64 = a.http(Q_DOC, if asked { "POST" } else { "GET" }, url, "", move h, if asked { 65000 } else { 0 }, path, no_ask())
     a.d.docs[i].busy = id
@@ -342,7 +342,14 @@ fn App.met(mut a: App) {
     m.set("staff", json_num(a.d.user))
     a.settings.set("me", move m)
     a.keep()
-    if a.d.has("/v1/me") { a.state = if a.d.allowed() { IN } else { SHUT }; a.why = ""; if a.state == IN { a.listen_live() } }
+    if a.d.has("/v1/me") {
+        a.state = if a.d.allowed() { IN } else { SHUT }; a.why = ""
+        if a.state == IN {
+            a.listen_live()
+            let want: str = a.ui.get("open.ticket").to_owned()
+            if !want.is_empty() { a.ui.set("open.ticket", ""); a.shut_all(); a.go("ticket", want) }
+        }
+    }
 }
 
 /// Takes the messages that have arrived in the conversation off the list of those on their way.
@@ -727,11 +734,36 @@ fn App.perform(mut a: App) {
     }
 }
 
-/// Profiles and logs open here, everything else in the browser.
+/// Tickets, profiles and logs open here, everything else in the browser.
 fn App.open_link(mut a: App, url: str) {
+    let tid: str = ticket_link_id(url)
+    if !tid.is_empty() { a.shut_all(); a.go("ticket", tid); return }
     for start in ["https://mclo.gs/", "http://mclo.gs/", "mclo.gs/"] { if url.starts_with(start) { let c: str = link_code(url[start.len()..].clone()); if !c.is_empty() { a.shut_all(); a.go("log", "/$MCLO$c"); return } } }
     for start in ["https://spark.lucko.me/", "http://spark.lucko.me/", "spark.lucko.me/"] { if url.starts_with(start) { let c: str = link_code(url[start.len()..].clone()); if !c.is_empty() && c.lower() != c { a.shut_all(); a.go("spark", c); return } } }
     a.out.push(.Open(url.clone()))
+}
+/// A link the OS handed to the app (e.g. a Polyfrost support ticket URL).
+pub fn App.open_deep(mut a: App, url: str) {
+    let tid: str = ticket_link_id(url)
+    if !tid.is_empty() {
+        if a.state == IN || a.state == CHECK { a.shut_all(); a.go("ticket", tid) } else { a.ui.set("open.ticket", tid) }
+    }
+}
+/// The ticket UUID inside a Polyfrost support dashboard URL, or empty.
+pub fn ticket_link_id(url: str) -> str {
+    let low_: str = url.lower()
+    let rest: str = ""
+    for start in ["https://plus-admin.polyfrost.org/#/support/tickets/", "http://plus-admin.polyfrost.org/#/support/tickets/", "plus-admin.polyfrost.org/#/support/tickets/", "https://plus-admin.polyfrost.org/support/tickets/", "https://plus.polyfrost.org/support/tickets/"] {
+        if low_.starts_with(start) { rest = url[start.len()..].clone(); break }
+    }
+    if rest.is_empty() { return "" }
+    let i: u64 = 0
+    while i < rest.len() {
+        let c: u8 = rest.byte(i)
+        if c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102 || c == 45 { i += 1 } else { break }
+    }
+    if i < 8 || i > 64 || i < rest.len() && rest.byte(i) != 63 && rest.byte(i) != 35 && rest.byte(i) != 47 { return "" }
+    rest[0..i].clone()
 }
 /// The letters and numbers a short link ends in, or nothing if it's another kind of link.
 pub fn link_code(s: str) -> str {
